@@ -3,7 +3,7 @@ use ratatui::text::{Line, Span};
 
 use crate::search::subseq_match_ci;
 use crate::theme::Theme;
-use crate::todo::{Task, body_after_priority};
+use crate::todo::{KNOWN_KEYS, Task, body_after_priority};
 
 #[derive(Clone, Copy, Default)]
 pub struct RowOpts<'a> {
@@ -19,6 +19,9 @@ pub struct RowOpts<'a> {
     /// rendered body. Empty (the common case) means render everything,
     /// byte-for-byte as before.
     pub hidden_keys: &'a [String],
+    /// When true, omit `key:value` tokens whose key is not a tuxedo
+    /// extension (`due`, `rec`, `t`, `note`). Display-only.
+    pub hide_unknown_keys: bool,
 }
 
 pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<'a> {
@@ -103,7 +106,7 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
         }
         let tok_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         let token = &rest[..tok_end];
-        if is_hidden_kv(token, opts.hidden_keys) {
+        if is_hidden_kv(token, opts) {
             // Drop the separator we just emitted for this token...
             if pushed_ws {
                 spans.pop();
@@ -230,19 +233,35 @@ fn push_token_spans<'a>(
     }
 }
 
-/// True when `token` is a `key:value` pair whose key (case-insensitively)
-/// appears in `hidden_keys`. Empty list short-circuits so the common path
-/// stays allocation- and comparison-free.
-fn is_hidden_kv(token: &str, hidden_keys: &[String]) -> bool {
-    if hidden_keys.is_empty() {
+/// True when `token` should be omitted from the rendered body:
+/// a `key:value` pair whose key (case-insensitively) appears in
+/// `hidden_keys`, or — when `hide_unknown_keys` is on — whose key is not a
+/// tuxedo extension (`todo::KNOWN_KEYS`). URL tokens are never hidden so
+/// `https://x` isn't mistaken for a `https` key. Tokens without a non-empty
+/// key *and* value are kept.
+fn is_hidden_kv(token: &str, opts: RowOpts<'_>) -> bool {
+    // Only a well-formed `key:value` pair is ever hidden. `split_once` is
+    // cheap; unlike the old `hidden_keys`-only check there's no empty-list
+    // short-circuit to lean on, but the common path (`hide_unknown_keys`
+    // off and `hidden_keys` empty) still resolves to `false` for every
+    // token via the branch below, keeping output byte-identical.
+    let Some((k, v)) = token.split_once(':') else {
+        return false;
+    };
+    if k.is_empty() || v.is_empty() {
         return false;
     }
-    match token.split_once(':') {
-        Some((k, v)) if !k.is_empty() && !v.is_empty() => {
-            hidden_keys.iter().any(|h| h.eq_ignore_ascii_case(k))
-        }
-        _ => false,
+    // URLs carry a `:` but must never be treated as a `key:value` pair.
+    if is_url_token(token) {
+        return false;
     }
+    if opts.hidden_keys.iter().any(|h| h.eq_ignore_ascii_case(k)) {
+        return true;
+    }
+    if opts.hide_unknown_keys && !KNOWN_KEYS.iter().any(|known| known.eq_ignore_ascii_case(k)) {
+        return true;
+    }
+    false
 }
 
 pub(crate) fn is_url_token(token: &str) -> bool {
@@ -389,6 +408,7 @@ mod tests {
             match_term: Some("a"),
             today: "2026-05-06",
             hidden_keys: &[],
+            hide_unknown_keys: false,
         };
         // Build must not panic; we don't assert on the rendered spans.
         let _ = build_line(&task, opts, &MUTED);
@@ -410,6 +430,7 @@ mod tests {
             match_term: Some("cade"),
             today: "2026-05-06",
             hidden_keys: &[],
+            hide_unknown_keys: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let highlight_bg = MUTED.matched;
@@ -426,7 +447,7 @@ mod tests {
     /// fixed glyph/priority prefix trimmed). Tasks here carry no priority
     /// and aren't done, so the prefix is pure leading whitespace and the
     /// "no leading body space" invariant makes `trim_start` exact.
-    fn body_text(raw: &str, hidden: &[String]) -> String {
+    fn body_text(raw: &str, hidden: &[String], hide_unknown_keys: bool) -> String {
         let task = parse_line(raw).unwrap();
         let opts = RowOpts {
             idx_label: 0,
@@ -438,6 +459,7 @@ mod tests {
             match_term: None,
             today: "2026-05-06",
             hidden_keys: hidden,
+            hide_unknown_keys,
         };
         let line = build_line(&task, opts, &MUTED);
         line.spans
@@ -452,7 +474,7 @@ mod tests {
     fn hidden_key_in_middle_omitted() {
         let h = vec!["uid".to_string()];
         assert_eq!(
-            body_text("Call dentist uid:abc-123 @phone +health", &h),
+            body_text("Call dentist uid:abc-123 @phone +health", &h, false),
             "Call dentist @phone +health",
         );
     }
@@ -460,31 +482,40 @@ mod tests {
     #[test]
     fn hidden_key_at_start_omitted() {
         let h = vec!["uid".to_string()];
-        assert_eq!(body_text("uid:abc-123 Call dentist", &h), "Call dentist");
+        assert_eq!(
+            body_text("uid:abc-123 Call dentist", &h, false),
+            "Call dentist"
+        );
     }
 
     #[test]
     fn hidden_key_at_end_omitted() {
         let h = vec!["uid".to_string()];
-        assert_eq!(body_text("Call dentist uid:abc-123", &h), "Call dentist");
+        assert_eq!(
+            body_text("Call dentist uid:abc-123", &h, false),
+            "Call dentist"
+        );
     }
 
     #[test]
     fn adjacent_hidden_keys_collapse_to_single_space() {
         let h = vec!["uid".to_string(), "sync".to_string()];
-        assert_eq!(body_text("Call uid:a sync:b dentist", &h), "Call dentist",);
+        assert_eq!(
+            body_text("Call uid:a sync:b dentist", &h, false),
+            "Call dentist",
+        );
     }
 
     #[test]
     fn hidden_key_match_is_case_insensitive() {
         let h = vec!["uid".to_string()];
-        assert_eq!(body_text("Call UID:abc done", &h), "Call done");
+        assert_eq!(body_text("Call UID:abc done", &h, false), "Call done");
     }
 
     #[test]
     fn empty_hidden_list_renders_everything_unchanged() {
         assert_eq!(
-            body_text("Call dentist uid:abc @phone +health", &[]),
+            body_text("Call dentist uid:abc @phone +health", &[], false),
             "Call dentist uid:abc @phone +health",
         );
     }
@@ -505,6 +536,7 @@ mod tests {
             match_term: None,
             today: "2026-05-06",
             hidden_keys: &[],
+            hide_unknown_keys: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -536,6 +568,7 @@ mod tests {
             match_term: None,
             today: "2026-05-06",
             hidden_keys: &[],
+            hide_unknown_keys: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -555,8 +588,65 @@ mod tests {
         let h = vec!["uid".to_string()];
         // `due:` stays; only configured keys are dropped.
         assert_eq!(
-            body_text("Pay rent due:2026-05-15 uid:x", &h),
+            body_text("Pay rent due:2026-05-15 uid:x", &h, false),
             "Pay rent due:2026-05-15",
         );
+    }
+
+    #[test]
+    fn unknown_keys_hidden_when_enabled() {
+        // `uid:` / `sync:` are not tuxedo extensions, so both disappear.
+        assert_eq!(
+            body_text("Call dentist uid:abc-123 sync:on", &[], true),
+            "Call dentist",
+        );
+    }
+
+    #[test]
+    fn known_keys_kept_when_hiding_unknown() {
+        // `due` / `rec` / `t` / `note` are the extensions tuxedo understands.
+        let raw = "Review due:2026-05-15 rec:+1w t:2026-05-01 note:fix";
+        assert_eq!(body_text(raw, &[], true), raw);
+    }
+
+    #[test]
+    fn url_token_not_hidden_when_hiding_unknown() {
+        // Regression: `https://example.com/x` would split into key `https`
+        // and vanish if URLs weren't exempted before the unknown-key check.
+        assert_eq!(
+            body_text("See https://example.com/x", &[], true),
+            "See https://example.com/x",
+        );
+    }
+
+    #[test]
+    fn unknown_keys_collapse_whitespace() {
+        // Leading, doubled, and trailing spaces from hidden tokens collapse.
+        assert_eq!(
+            body_text("uid:a Call dentist sync:b", &[], true),
+            "Call dentist"
+        );
+        assert_eq!(
+            body_text("Call uid:a sync:b dentist", &[], true),
+            "Call dentist",
+        );
+    }
+
+    #[test]
+    fn unknown_key_match_is_case_insensitive() {
+        // `UID:a` hides: `uid` isn't a known key, matched case-insensitively.
+        assert_eq!(body_text("Call UID:a dentist", &[], true), "Call dentist");
+        // `Due:` is kept because it matches the known key `due` case-
+        // insensitively.
+        assert_eq!(
+            body_text("Task Due:2026-01-01", &[], true),
+            "Task Due:2026-01-01",
+        );
+    }
+
+    #[test]
+    fn hide_unknown_keys_off_renders_unchanged() {
+        let raw = "Call dentist uid:abc-123 sync:on";
+        assert_eq!(body_text(raw, &[], false), raw);
     }
 }

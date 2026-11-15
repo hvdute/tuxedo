@@ -48,6 +48,11 @@ pub struct Config {
     /// task rows (list + archive). The line is stored on disk untouched;
     /// this only affects display. Serialized as `hide_keys = a, b, c`.
     pub hidden_keys: Vec<String>,
+    /// Hide `key:value` tokens whose key is not one of the extensions
+    /// tuxedo understands (`due`, `rec`, `t`, `note`). Config-only and
+    /// display-only: the line is stored on disk untouched. Serialized as
+    /// `hide_unknown_keys = true`. Defaults to off (`None`).
+    pub hide_unknown_keys: Option<bool>,
     pub week_start: Option<WeekStart>,
     /// Whether typing `rec:` (or picking `/rec`) inside the create/edit
     /// dialog opens the recurrence builder overlay. `false` keeps the
@@ -173,6 +178,7 @@ fn parse(s: &str) -> Config {
                     .map(str::to_string)
                     .collect();
             }
+            "hide_unknown_keys" => c.hide_unknown_keys = parse_bool(v),
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             // Saved searches: `filter.<name> = <query>`. The name is the
@@ -241,6 +247,9 @@ fn serialize(c: &Config) -> String {
     if !c.hidden_keys.is_empty() {
         let _ = writeln!(out, "hide_keys = {}", c.hidden_keys.join(", "));
     }
+    if let Some(v) = c.hide_unknown_keys {
+        let _ = writeln!(out, "hide_unknown_keys = {v}");
+    }
     if let Some(v) = c.week_start {
         let _ = writeln!(out, "week_start = {v}");
     }
@@ -291,6 +300,7 @@ mod tests {
             ],
             notes_dir: Some("~/notes".into()),
             hidden_keys: vec!["uid".into(), "sync".into()],
+            hide_unknown_keys: Some(true),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
         };
@@ -367,6 +377,21 @@ mod tests {
         assert_eq!(reparsed.hidden_keys, c.hidden_keys);
         // Absent key leaves the list empty, not None/garbage.
         assert!(parse("theme = Dawn\n").hidden_keys.is_empty());
+    }
+
+    #[test]
+    fn hide_unknown_keys_parsed_and_round_trips() {
+        // `true` parses to Some(true) and survives serialize -> parse.
+        let c = parse("hide_unknown_keys = true\n");
+        assert_eq!(c.hide_unknown_keys, Some(true));
+        let reparsed = parse(&serialize(&c));
+        assert_eq!(reparsed.hide_unknown_keys, Some(true));
+        // An explicit `false` round-trips too (serialized when Some).
+        let off = parse("hide_unknown_keys = false\n");
+        assert_eq!(off.hide_unknown_keys, Some(false));
+        assert_eq!(parse(&serialize(&off)).hide_unknown_keys, Some(false));
+        // Absent key leaves the field None (off), not garbage.
+        assert_eq!(parse("theme = Dawn\n").hide_unknown_keys, None);
     }
 
     #[test]
@@ -448,6 +473,7 @@ mod tests {
             filters: vec![("errand".into(), "@errand".into())],
             notes_dir: Some("/tmp/notes".into()),
             hidden_keys: vec!["uid".into()],
+            hide_unknown_keys: Some(true),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
         };

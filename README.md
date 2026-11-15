@@ -661,6 +661,22 @@ disk untouched, still serialize, and still show in the detail pane's **RAW**
 section (a deliberate escape hatch). Searches still match hidden text; the
 hidden characters just aren't drawn.
 
+If you'd rather hide *every* `key:value` extension you don't recognize, flip
+on `hide_unknown_keys` instead of enumerating keys:
+
+```toml
+hide_unknown_keys = true
+```
+
+With this on, any `key:value` token whose key is not one of the extensions
+tuxedo understands — `due`, `rec`, `t`, `note` — is dropped from the task
+rows. Matching is case-insensitive (so `Due:2026-01-01` stays, since it's a
+known key), and URL tokens like `https://example.com` are never hidden. It's
+display-only, exactly like `hide_keys`: the line on disk is untouched, the
+**RAW** section still shows everything, searches still match hidden text, and
+the two settings compose — `hide_keys = uid, sync` keeps working alongside
+`hide_unknown_keys = true`.
+
 ## Development
 
 ```sh

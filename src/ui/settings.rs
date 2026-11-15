@@ -75,6 +75,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             "  show future in list",
             Some(format!("{}  (F to toggle)", on(app.prefs.show_future))),
         ),
+        (
+            "  hide unknown tags",
+            Some(format!(
+                "{}  (config: hide_unknown_keys)",
+                on(app.prefs.hide_unknown_keys)
+            )),
+        ),
         ("", Some("".into())),
         ("BEHAVIOR", None),
         (

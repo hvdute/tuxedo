@@ -91,6 +91,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 match_term,
                 today: app.today(),
                 hidden_keys: &app.prefs.hidden_keys,
+                hide_unknown_keys: app.prefs.hide_unknown_keys,
             };
             if i == app.cursor {
                 cursor_line = Some(lines.len());

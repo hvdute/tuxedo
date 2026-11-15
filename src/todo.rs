@@ -167,6 +167,10 @@ fn collect_tokens(s: &str, sigil: char) -> Vec<String> {
     out
 }
 
+/// `key:value` extension keys tuxedo understands. Used only to whitelist
+/// row rendering under `hide_unknown_keys`; parsing stays independent.
+pub const KNOWN_KEYS: &[&str] = &["due", "rec", "t", "note"];
+
 /// Find the value of `key:value` for a specific key. Returns the first hit;
 /// later duplicates are ignored.
 fn find_kv(s: &str, key: &str) -> Option<String> {
