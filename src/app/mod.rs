@@ -191,14 +191,21 @@ impl App {
                 query: query.clone(),
             })
             .collect();
+        // Built before the struct literal: `prefs` is moved into it, but the
+        // startup filter still needs to read one field.
+        let prefs = Prefs::from_config(cfg);
+        let start_my_day = prefs.start_in_my_day;
         let mut app = Self {
             store,
             view: View::List,
             mode: Mode::Normal,
-            prefs: Prefs::from_config(cfg),
+            prefs,
             cursor: 0,
             view_cursor: [0; 2],
-            filter: Filter::default(),
+            filter: Filter {
+                my_day: start_my_day,
+                ..Filter::default()
+            },
             draft: DraftState::default(),
             selection: Selection::default(),
             flash_state: Flash::default(),

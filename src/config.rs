@@ -54,6 +54,11 @@ pub struct Config {
     /// `hide_unknown_keys = true`. Defaults to off (`None`).
     pub hide_unknown_keys: Option<bool>,
     pub week_start: Option<WeekStart>,
+    /// Open the TUI with the My Day view already filtered on: only tasks
+    /// whose `myday:` value is today. Session-only once running (`m` / `M`
+    /// are not persisted), so this sets the startup state. Serialized as
+    /// `start_in_my_day = true`. Defaults to off.
+    pub start_in_my_day: Option<bool>,
     /// Whether typing `rec:` (or picking `/rec`) inside the create/edit
     /// dialog opens the recurrence builder overlay. `false` keeps the
     /// dialog a single plain text field — `rec:` is typed by hand. Defaults
@@ -179,6 +184,7 @@ fn parse(s: &str) -> Config {
                     .collect();
             }
             "hide_unknown_keys" => c.hide_unknown_keys = parse_bool(v),
+            "start_in_my_day" => c.start_in_my_day = parse_bool(v),
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
             // Saved searches: `filter.<name> = <query>`. The name is the
@@ -250,6 +256,9 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.hide_unknown_keys {
         let _ = writeln!(out, "hide_unknown_keys = {v}");
     }
+    if let Some(v) = c.start_in_my_day {
+        let _ = writeln!(out, "start_in_my_day = {v}");
+    }
     if let Some(v) = c.week_start {
         let _ = writeln!(out, "week_start = {v}");
     }
@@ -301,6 +310,7 @@ mod tests {
             notes_dir: Some("~/notes".into()),
             hidden_keys: vec!["uid".into(), "sync".into()],
             hide_unknown_keys: Some(true),
+            start_in_my_day: Some(true),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
         };
@@ -474,6 +484,7 @@ mod tests {
             notes_dir: Some("/tmp/notes".into()),
             hidden_keys: vec!["uid".into()],
             hide_unknown_keys: Some(true),
+            start_in_my_day: Some(true),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
         };

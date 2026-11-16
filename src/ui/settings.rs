@@ -82,6 +82,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 on(app.prefs.hide_unknown_keys)
             )),
         ),
+        (
+            "  start in my day",
+            Some(format!(
+                "{}  (config: start_in_my_day)",
+                on(app.prefs.start_in_my_day)
+            )),
+        ),
         ("", Some("".into())),
         ("BEHAVIOR", None),
         (

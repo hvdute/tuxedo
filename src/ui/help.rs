@@ -62,6 +62,8 @@ const VIEW: Section = (
         ("A", "archive completed"),
         ("H", "show done in list"),
         ("F", "show future in list"),
+        ("m", "add/remove from my day"),
+        ("M", "show only my day"),
         ("[ / ]", "toggle filter / detail"),
         ("T", "theme picker"),
         ("D", "cycle density"),

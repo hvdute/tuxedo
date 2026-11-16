@@ -12,6 +12,9 @@ use crate::theme::Theme;
 /// appear in the label. `None` when no filter is active.
 pub fn filter_label(filter: &Filter) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
+    if filter.my_day {
+        parts.push("MY DAY".to_string());
+    }
     if let Some(p) = &filter.project {
         parts.push(format!("+{p}"));
     }
@@ -87,7 +90,19 @@ mod tests {
             project: project.map(String::from),
             context: context.map(String::from),
             search: search.to_string(),
+            my_day: false,
         }
+    }
+
+    #[test]
+    fn my_day_leads_the_filter_label() {
+        let mut f = filter(Some("work"), None, "");
+        f.my_day = true;
+        // My Day is a view mode, so it reads first, before the tag filters.
+        assert_eq!(filter_label(&f).as_deref(), Some("MY DAY +work"));
+        let mut view_only = filter(None, None, "");
+        view_only.my_day = true;
+        assert_eq!(filter_label(&view_only).as_deref(), Some("MY DAY"));
     }
 
     #[test]

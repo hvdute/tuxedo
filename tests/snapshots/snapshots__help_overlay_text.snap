@@ -15,22 +15,22 @@ expression: buffer_to_text(&buf)
      │    r                 reschedule task           A                 archive completed     │rd   
  CONT│    x                 toggle complete           H                 show done in list     │     
    @e│    dd                delete task               F                 show future in list   │     
-   @h│    p                 cycle priority A→B→C→·    [ / ]             toggle filter / detail│     
-   @l│    J / K             move task down / up       T                 theme picker          │     
-   @p│    c                 add/remove context        D                 cycle density         │     
-     │    +                 add project               L                 toggle line numbers   │     
-     │    yy / yb           copy line / body                                                  │     
-     │    u                 undo                    SYSTEM                                    │     
-     │                                                : / Ctrl-P        command palette       │     
-     │  RECURRENCE (rec:)                             s                 share capture QR      │     
-     │    j / k / Tab       next / prev field         ? / ,             help / settings       │     
-     │    h / l / + / -     change value              q / Ctrl-c        quit                  │     
-     │    Enter / Esc       save / cancel                                                     │     
+   @h│    p                 cycle priority A→B→C→·    m                 add/remove from my day│     
+   @l│    J / K             move task down / up       M                 show only my day      │     
+   @p│    c                 add/remove context        [ / ]             toggle filter / detail│     
+     │    +                 add project               T                 theme picker          │     
+     │    yy / yb           copy line / body          D                 cycle density         │     
+     │    u                 undo                      L                 toggle line numbers   │     
+     │                                                                                        │     
+     │  RECURRENCE (rec:)                           SYSTEM                                    │     
+     │    j / k / Tab       next / prev field         : / Ctrl-P        command palette       │     
+     │    h / l / + / -     change value              s                 share capture QR      │     
+     │    Enter / Esc       save / cancel             ? / ,             help / settings       │     
+     │                                                q / Ctrl-c        quit                  │     
      │────────────────────────────────────────────────────────────────────────────────────────│     
      │  FORMAT                                                                                │     
      │    (A)               priority A-Z              due:YYYY-MM-DD    due date (+1w = range)│     
      │    YYYY-MM-DD        creation / done date      rec:Nu            recur (u in d/w/m/y/b)│     
-     │    +project          project tag(s)            rec:+Nu           strict: anchor on due:│     
      └────────────────────────────────────────────────────────────────────────────────────────┘     
                                                                                                     
  HELP   ? close help                                         15 open · 2026-05-06 · tuxedo 2026.8.1

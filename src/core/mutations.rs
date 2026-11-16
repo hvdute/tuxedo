@@ -325,6 +325,78 @@ impl Store {
         }
     }
 
+    /// Put `abs` in today's My Day: stamp `@today` and `myday:<today>`.
+    /// An existing `myday:` value is overwritten rather than duplicated —
+    /// a task belongs to exactly one day, and `find_kv` is first-wins, so a
+    /// second token would silently shadow the newer one.
+    pub fn set_my_day(&mut self, abs: usize, today: &str) -> TagOutcome {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return TagOutcome::Aborted(other),
+        }
+        if abs >= self.tasks.len() {
+            return TagOutcome::OutOfRange;
+        }
+        let mut task = self.tasks[abs].clone();
+        let before = task.raw.clone();
+        if let Err(e) = task
+            .add_context("today")
+            .and_then(|_| task.set_kv("myday", today))
+        {
+            return match e {
+                TagError::Invalid => TagOutcome::InvalidName,
+                TagError::Parse(e) => TagOutcome::Error(StoreError::Parse(e)),
+            };
+        }
+        if task.raw == before {
+            return TagOutcome::Unchanged;
+        }
+        self.push_history();
+        self.tasks[abs] = task;
+        match self.persist() {
+            Ok(()) => TagOutcome::Added {
+                abs,
+                name: today.to_string(),
+            },
+            Err(e) => TagOutcome::Error(e),
+        }
+    }
+
+    /// Take `abs` out of My Day: drop every `myday:` token and the `@today`
+    /// context, so toggling twice returns the line to its original shape.
+    pub fn clear_my_day(&mut self, abs: usize) -> TagOutcome {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return TagOutcome::Aborted(other),
+        }
+        if abs >= self.tasks.len() {
+            return TagOutcome::OutOfRange;
+        }
+        let mut task = self.tasks[abs].clone();
+        let before = task.raw.clone();
+        if let Err(e) = task
+            .remove_kv("myday")
+            .and_then(|_| task.remove_context("today"))
+        {
+            return match e {
+                TagError::Invalid => TagOutcome::InvalidName,
+                TagError::Parse(e) => TagOutcome::Error(StoreError::Parse(e)),
+            };
+        }
+        if task.raw == before {
+            return TagOutcome::Unchanged;
+        }
+        self.push_history();
+        self.tasks[abs] = task;
+        match self.persist() {
+            Ok(()) => TagOutcome::Removed {
+                abs,
+                name: "today".to_string(),
+            },
+            Err(e) => TagOutcome::Error(e),
+        }
+    }
+
     pub fn rename_project(&mut self, name: &str, new_name: &str) -> RenameOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
@@ -582,6 +654,50 @@ mod tests {
     use super::*;
     use crate::core::outcome::CompleteOutcome;
     use crate::core::test_support::build_store;
+
+    #[test]
+    fn set_my_day_stamps_context_and_date() {
+        let mut store = build_store("Practice sidecar +homelab\n");
+        assert!(matches!(
+            store.set_my_day(0, "2026-05-06"),
+            TagOutcome::Added { .. }
+        ));
+        let raw = &store.tasks()[0].raw;
+        assert_eq!(raw, "Practice sidecar +homelab @today myday:2026-05-06");
+        assert_eq!(store.tasks()[0].myday.as_deref(), Some("2026-05-06"));
+        assert!(store.tasks()[0].contexts.iter().any(|c| c == "today"));
+    }
+
+    #[test]
+    fn set_my_day_overrides_a_previous_day() {
+        let mut store = build_store("Carried over myday:2026-05-01 @today\n");
+        assert!(matches!(
+            store.set_my_day(0, "2026-05-06"),
+            TagOutcome::Added { .. }
+        ));
+        // One token, new value, same position; the stale context isn't doubled.
+        assert_eq!(store.tasks()[0].raw, "Carried over myday:2026-05-06 @today");
+        assert_eq!(store.tasks()[0].myday.as_deref(), Some("2026-05-06"));
+    }
+
+    #[test]
+    fn set_my_day_is_a_no_op_when_already_today() {
+        let mut store = build_store("Task @today myday:2026-05-06\n");
+        assert!(matches!(
+            store.set_my_day(0, "2026-05-06"),
+            TagOutcome::Unchanged
+        ));
+    }
+
+    #[test]
+    fn clear_my_day_removes_tag_and_context() {
+        let mut store = build_store("Task +work @today myday:2026-05-06\n");
+        assert!(matches!(store.clear_my_day(0), TagOutcome::Removed { .. }));
+        assert_eq!(store.tasks()[0].raw, "Task +work");
+        assert!(store.tasks()[0].myday.is_none());
+        // Toggling again is a no-op, not an error.
+        assert!(matches!(store.clear_my_day(0), TagOutcome::Unchanged));
+    }
 
     #[test]
     fn toggle_complete_marks_pending_task_done() {

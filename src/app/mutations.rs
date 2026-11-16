@@ -45,6 +45,46 @@ impl App {
         }
     }
 
+    /// `m` — put the current task in today's My Day, or take it back out.
+    /// Membership is decided by the `myday:` value, so a task carried over
+    /// from an earlier day counts as "not in My Day" and gets re-stamped.
+    pub fn toggle_my_day(&mut self, abs: usize) {
+        let today = self.store.today().to_string();
+        let in_my_day = self.store.tasks()[abs].myday.as_deref() == Some(today.as_str());
+        let outcome = if in_my_day {
+            self.store.clear_my_day(abs)
+        } else {
+            self.store.set_my_day(abs, &today)
+        };
+        match outcome {
+            TagOutcome::Added { abs, .. } => {
+                self.flash("my day: added");
+                self.after_mutation(abs);
+            }
+            TagOutcome::Removed { abs, .. } => {
+                self.flash("my day: removed");
+                self.after_mutation(abs);
+            }
+            TagOutcome::Unchanged => self.flash("my day: unchanged"),
+            TagOutcome::OutOfRange => {}
+            TagOutcome::InvalidName => self.flash("my day: invalid date"),
+            TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            TagOutcome::Error(e) => self.flash(format!("my day failed: {e}")),
+        }
+    }
+
+    /// `M` — show only today's My Day tasks, or drop the view filter.
+    pub fn toggle_my_day_filter(&mut self) {
+        self.filter.my_day = !self.filter.my_day;
+        self.cursor = 0;
+        self.recompute_visible();
+        self.flash(if self.filter.my_day {
+            format!("my day: {} tasks", self.visible_indices().len())
+        } else {
+            "my day: off".to_string()
+        });
+    }
+
     pub fn cycle_priority(&mut self, abs: usize) {
         match self.store.cycle_priority(abs) {
             PriorityOutcome::Changed { abs, .. } => self.after_mutation(abs),

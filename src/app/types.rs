@@ -145,12 +145,17 @@ pub struct Filter {
     pub project: Option<String>,
     pub context: Option<String>,
     pub search: String,
+    /// Show only tasks whose `myday:` value is today. Independent of the
+    /// project/context/search trio: it is a view toggle rather than a tag
+    /// pick, so `m` flips it and it is not persisted across runs (the
+    /// `start_in_my_day` config covers the "open straight into My Day" case).
+    pub my_day: bool,
 }
 
 impl Filter {
     /// True when at least one of project / context / search is non-empty.
     pub fn has_any(&self) -> bool {
-        self.project.is_some() || self.context.is_some() || !self.search.is_empty()
+        self.project.is_some() || self.context.is_some() || !self.search.is_empty() || self.my_day
     }
 
     /// The active `+project` / `@context` tags as an add-prompt prefix, with
@@ -168,6 +173,7 @@ impl Filter {
         self.project = None;
         self.context = None;
         self.search.clear();
+        self.my_day = false;
     }
 }
 
@@ -199,6 +205,7 @@ mod tests {
             project: Some("work".to_string()),
             context: Some("home".to_string()),
             search: String::new(),
+            my_day: false,
         };
         // Trailing space: the seed is a prefix the body gets typed after.
         assert_eq!(filter.tag_seed(), "+work @home ");

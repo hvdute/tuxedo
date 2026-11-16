@@ -188,6 +188,16 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::ToggleShowFuture,
     },
     PaletteEntry {
+        label: "add/remove task from my day",
+        keys: "m",
+        action: Action::ToggleMyDay,
+    },
+    PaletteEntry {
+        label: "show only my day",
+        keys: "M",
+        action: Action::ToggleMyDayFilter,
+    },
+    PaletteEntry {
         label: "toggle filter pane",
         keys: "[",
         action: Action::ToggleLeftPane,
@@ -553,6 +563,8 @@ mod tests {
             Action::ToggleLineNum,
             Action::ToggleShowDone,
             Action::ToggleShowFuture,
+            Action::ToggleMyDay,
+            Action::ToggleMyDayFilter,
             Action::CopyLine,
             Action::CopyBody,
             Action::EscapeStack,

@@ -311,8 +311,10 @@ toggle_selected     = "space"
 go_list             = "l"
 toggle_archive_view = "a"
 archive_completed   = "A"
-toggle_show_done    = "H"
-toggle_show_future  = "F"
+toggle_show_done     = "H"
+toggle_show_future   = "F"
+toggle_my_day        = "m"
+toggle_my_day_filter = "M"
 
 # Layout & theme
 toggle_left_pane  = "["
@@ -436,12 +438,48 @@ The modal keys below apply in Normal mode:
 | `a` | toggle archive view |
 | `A` | archive completed tasks → `done.txt` |
 | `H` | toggle showing done tasks in the main list |
+| `m` | add / remove the current task from **My Day** |
+| `M` | show only My Day |
 | `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
 | `O` | create the current task's note if needed, then open it |
 
 While a `+project` or `@context` filter is active, `n` seeds the add prompt
 with the matching tags so a task added under a filter stays in view —
 backspace to drop them. A `/`-search filter seeds nothing.
+
+### My Day
+
+`m` puts the current task in today's list, or takes it back out. One key, one
+line changed, one undo step:
+
+```
+before   (B) 2026-11-05 Practice sidecar pattern +homelab
+after    (B) 2026-11-05 Practice sidecar pattern +homelab @today myday:2026-11-16
+```
+
+Two tokens, two jobs:
+
+- `myday:YYYY-MM-DD` — the membership marker, and the source of truth. A task
+  belongs to *today's* My Day only while this value equals today, so a task
+  carried over from an earlier day is not silently still on the list.
+- `@today` — human-readable, greppable, and visible to other todo.txt tools.
+
+A task can only be on one My Day: stamping a task that already carries an older
+`myday:` **overwrites the value in place** rather than adding a second token
+(`find_kv` is first-wins, so duplicates would be ambiguous). Pressing `m` again
+removes both the `myday:` token and the `@today` context, leaving the line
+byte-identical to before — that also means a manual `@today` you added yourself
+is stripped on toggle-off.
+
+`M` filters the list to today's stamped tasks (the header shows `MY DAY`);
+`M` again clears it. Like `fp` / `fc`, it is session state and is not written to
+config. To open straight into that view, set:
+
+```toml
+start_in_my_day = true
+```
+
+The flag only seeds the startup state — `M` still toggles it at runtime.
 
 ### Layout & theme
 
@@ -490,6 +528,8 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
   `$NOTES_DIR`, then `~/notes`. Keys you'd rather not see can be hidden from
   the rows via [`hide_keys`](#hiding-keyvalue-tags); the rest are listed in
   the detail pane, above **RAW**
+- `myday:YYYY-MM-DD` — the task is on that day's [My Day](#my-day) list;
+  `m` stamps it with today's date, `M` filters the list to today
 - `due:` in the `/`-search box also accepts a range, using the same offset
   grammar as `rec:` and `t:`: `due:+1w` matches anything due between today
   and 7 days from now, `due:-3d` matches anything due between 3 days ago and
@@ -672,8 +712,8 @@ hide_unknown_keys = true
 ```
 
 With this on, any `key:value` token whose key is not one of the extensions
-tuxedo understands — `due`, `rec`, `t`, `note` — is dropped from the task
-rows. Only tag-shaped tokens are candidates, so times like `09:30` and paths
+tuxedo understands — `due`, `rec`, `t`, `note`, `myday` — is dropped from the
+task rows. Only tag-shaped tokens are candidates, so times like `09:30` and paths
 like `C:/logs` are never hidden. Matching is case-insensitive (so
 `Due:2026-01-01` stays, since it's a known key), and URL tokens like
 `https://example.com` are never hidden. It's display-only, exactly like

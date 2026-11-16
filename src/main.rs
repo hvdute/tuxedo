@@ -844,6 +844,8 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Char(']') => apply_action(app, Action::ToggleRightPane),
         KeyCode::Char('H') => apply_action(app, Action::ToggleShowDone),
         KeyCode::Char('F') => apply_action(app, Action::ToggleShowFuture),
+        KeyCode::Char('m') => apply_action(app, Action::ToggleMyDay),
+        KeyCode::Char('M') => apply_action(app, Action::ToggleMyDayFilter),
         KeyCode::Char('S') => apply_action(app, Action::CycleSort),
         _ => {}
     }
@@ -1093,6 +1095,8 @@ fn resolve_normal_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) -> O
         KeyCode::Char('L') => Action::ToggleLineNum,
         KeyCode::Char('H') => Action::ToggleShowDone,
         KeyCode::Char('F') => Action::ToggleShowFuture,
+        KeyCode::Char('m') => Action::ToggleMyDay,
+        KeyCode::Char('M') => Action::ToggleMyDayFilter,
         KeyCode::Esc => Action::EscapeStack,
         KeyCode::Char('W') => Action::ChangeWeekStart,
         _ => return None,
@@ -1137,6 +1141,8 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::CycleSort
             | Action::ToggleShowDone
             | Action::ToggleShowFuture
+            | Action::ToggleMyDay
+            | Action::ToggleMyDayFilter
             | Action::Undo => {
                 app.flash("read-only in archive");
                 return;
@@ -1308,6 +1314,12 @@ fn apply_action(app: &mut App, action: Action) {
             app.recompute_visible();
             app.save_prefs();
         }
+        Action::ToggleMyDay => {
+            if let Some(abs) = app.cur_abs() {
+                app.toggle_my_day(abs);
+            }
+        }
+        Action::ToggleMyDayFilter => app.toggle_my_day_filter(),
         Action::CopyLine => copy_current_task(app, false),
         Action::CopyBody => copy_current_task(app, true),
         Action::OpenNote => app.open_note_for_current(),
@@ -1857,6 +1869,68 @@ mod tests {
             ["(A) second due:2026-06-01", "(B) first due:2026-06-20"]
         );
         assert_eq!(app.cursor, 1);
+    }
+
+    #[test]
+    fn my_day_toggle_stamps_and_unstamps_the_current_task() {
+        let mut app = build_app_with_archive("Practice sidecar +homelab\nother task\n", None);
+        app.prefs.sort = Sort::File;
+
+        apply_action(&mut app, Action::ToggleMyDay);
+        assert_eq!(
+            task_lines(&app),
+            [
+                "Practice sidecar +homelab @today myday:2026-05-06",
+                "other task"
+            ]
+        );
+        assert_eq!(app.flash_active(), Some("my day: added"));
+
+        // Second press removes both tokens, returning the line to its original
+        // shape — `m` must be a true toggle.
+        apply_action(&mut app, Action::ToggleMyDay);
+        assert_eq!(task_lines(&app)[0], "Practice sidecar +homelab");
+        assert_eq!(app.flash_active(), Some("my day: removed"));
+    }
+
+    #[test]
+    fn my_day_view_filters_to_todays_stamped_tasks() {
+        let mut app = build_app_with_archive(
+            "today task myday:2026-05-06\nyesterday task myday:2026-05-05\nplain\n",
+            None,
+        );
+        app.prefs.sort = Sort::File;
+
+        apply_action(&mut app, Action::ToggleMyDayFilter);
+        assert_eq!(app.visible_indices(), &[0]);
+        assert!(app.filter().my_day);
+
+        apply_action(&mut app, Action::ToggleMyDayFilter);
+        assert_eq!(app.visible_indices(), &[0, 1, 2]);
+        assert!(!app.filter().my_day);
+    }
+
+    #[test]
+    fn start_in_my_day_opens_the_view_filtered() {
+        // `build_app_with_archive` uses `Config::default()`, so this one builds
+        // the app directly: the point is that the config flag seeds the filter
+        // at startup (`M` state itself is session-only).
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("tuxedo-myday-{}-{}", std::process::id(), n));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let path = dir.join("todo.txt");
+        let raw = "today task myday:2026-05-06\nplain\n";
+        std::fs::write(&path, raw).expect("write todo.txt");
+        let cfg = Config {
+            start_in_my_day: Some(true),
+            ..Config::default()
+        };
+        let app = App::new(path, raw.into(), "2026-05-06".into(), cfg);
+
+        assert!(app.filter().my_day);
+        assert_eq!(app.visible_indices(), &[0]);
     }
 
     #[test]

@@ -49,6 +49,10 @@ pub enum Action {
     ToggleLineNum,
     ToggleShowDone,
     ToggleShowFuture,
+    /// `m` — add/remove the current task from today's My Day list.
+    ToggleMyDay,
+    /// `M` — show only today's My Day tasks.
+    ToggleMyDayFilter,
     CopyLine,
     CopyBody,
     OpenNote,
@@ -108,6 +112,8 @@ impl Action {
             "toggle_line_num" | "toggle_line_numbers" => Some(Self::ToggleLineNum),
             "toggle_show_done" => Some(Self::ToggleShowDone),
             "toggle_show_future" => Some(Self::ToggleShowFuture),
+            "toggle_my_day" | "my_day" => Some(Self::ToggleMyDay),
+            "toggle_my_day_filter" | "my_day_filter" => Some(Self::ToggleMyDayFilter),
             "copy_line" => Some(Self::CopyLine),
             "copy_body" => Some(Self::CopyBody),
             "open_note" | "note" => Some(Self::OpenNote),

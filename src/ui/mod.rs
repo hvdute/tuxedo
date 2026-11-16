@@ -35,7 +35,9 @@ const DIALOG_H: u16 = 8;
 const DIALOG_MIN_W: u16 = 40;
 const DIALOG_MAX_W: u16 = 100;
 
-const HELP_MAX_H: u16 = 29;
+// Two rows taller than the pre-My-Day layout so the VIEW section's
+// `m` / `M` entries don't push the footer legend off the bottom.
+const HELP_MAX_H: u16 = 31;
 const HELP_MIN_W: u16 = 76;
 const HELP_MAX_W: u16 = 120;
 

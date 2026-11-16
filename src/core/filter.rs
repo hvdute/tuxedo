@@ -185,6 +185,12 @@ pub fn list_predicate(
     if !show_future && is_future_threshold(t, today) {
         return false;
     }
+    // My Day membership is the `myday:` value matching today, not the
+    // `@today` context: a stale `@today` left by another tool must not pull a
+    // task into today's list.
+    if filter.my_day && t.myday.as_deref() != Some(today) {
+        return false;
+    }
     passes_user_filter(t, filter, needle)
 }
 
@@ -389,6 +395,30 @@ mod tests {
         let mut indices = vec![0, 1, 2, 3, 4, 5];
         sort_by_prefs(&mut indices, &tasks, Sort::Priority);
         assert_eq!(indices, [3, 2, 4, 0, 1, 5]);
+    }
+
+    #[test]
+    fn my_day_filter_matches_only_todays_stamp() {
+        let tasks = crate::todo::parse_file(
+            "today task myday:2026-05-06\nyesterday task myday:2026-05-05\nstale @today only\n",
+        );
+        let mut filter = Filter {
+            my_day: true,
+            ..Filter::default()
+        };
+        let keep: Vec<usize> = (0..tasks.len())
+            .filter(|&i| list_predicate(&tasks[i], false, false, "2026-05-06", &filter, None))
+            .collect();
+        // `@today` alone is not membership: only the matching `myday:` value
+        // counts, so a context left by another tool can't pull a task in.
+        assert_eq!(keep, vec![0]);
+        filter.my_day = false;
+        assert_eq!(
+            (0..tasks.len())
+                .filter(|&i| list_predicate(&tasks[i], false, false, "2026-05-06", &filter, None))
+                .count(),
+            3
+        );
     }
 
     #[test]

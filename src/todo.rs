@@ -55,6 +55,11 @@ pub struct Task {
     /// or `"-3d"`. Stored unparsed for round-trip integrity; the visibility
     /// filter parses it on demand via `crate::threshold`.
     pub threshold: Option<String>,
+    /// Raw value of the `myday:` tag (a `YYYY-MM-DD` date) if present. Purely a
+    /// membership marker for the My Day view: the task belongs to that day's
+    /// list when the value equals today. Stored unparsed so a hand-written or
+    /// malformed value round-trips intact.
+    pub myday: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -93,6 +98,7 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
     let due = find_kv(rest, "due");
     let rec = find_kv(rest, "rec");
     let threshold = find_kv(rest, "t");
+    let myday = find_kv(rest, "myday");
     let notes = find_quoted_kv(rest, "note");
     let clean_raw = body_after_quoted_kv(line);
 
@@ -108,6 +114,7 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
         due,
         rec,
         threshold,
+        myday,
         notes,
     })
 }
@@ -169,7 +176,7 @@ fn collect_tokens(s: &str, sigil: char) -> Vec<String> {
 
 /// `key:value` extension keys tuxedo understands. Used only to whitelist
 /// row rendering under `hide_unknown_keys`; parsing stays independent.
-pub const KNOWN_KEYS: &[&str] = &["due", "rec", "t", "note"];
+pub const KNOWN_KEYS: &[&str] = &["due", "rec", "t", "note", "myday"];
 
 /// True when `k`/`v` look like a todo.txt `key:value` extension tag rather than
 /// ordinary prose that merely contains a colon. The shape gate keeps body text
@@ -472,6 +479,85 @@ impl Task {
         Ok(true)
     }
 
+    /// Set `key:value`, overwriting any existing `key:` token in place (first
+    /// occurrence keeps its position, later duplicates are dropped) or
+    /// appending when the key is absent. Used for single-valued markers like
+    /// `myday:`, where a second token would be ambiguous — `find_kv` is
+    /// first-wins, so leaving both would silently ignore the newer one.
+    /// Returns `Ok(true)` when the line changed.
+    pub fn set_kv(&mut self, key: &str, value: &str) -> Result<bool, TagError> {
+        if !is_valid_tag_name(key) {
+            return Err(TagError::Invalid);
+        }
+        if value.is_empty() || value.chars().any(char::is_whitespace) || value.contains('"') {
+            return Err(TagError::Invalid);
+        }
+        let prefix = format!("{key}:");
+        let Some((k, old_value)) = self.kv_value(key) else {
+            let new_raw = format!("{} {key}:{value}", self.raw.trim_end());
+            self.replace_from_raw(&new_raw).map_err(TagError::Parse)?;
+            return Ok(true);
+        };
+        debug_assert_eq!(k, key);
+        if old_value == value && self.count_kv(key) == 1 {
+            return Ok(false);
+        }
+        let mut replaced = false;
+        let mut tokens: Vec<String> = Vec::with_capacity(8);
+        for tok in self.raw.split_whitespace() {
+            if tok.starts_with(&prefix) {
+                if !replaced {
+                    tokens.push(format!("{key}:{value}"));
+                    replaced = true;
+                }
+                continue;
+            }
+            tokens.push(tok.to_string());
+        }
+        let new_raw = tokens.join(" ");
+        self.replace_from_raw(&new_raw).map_err(TagError::Parse)?;
+        Ok(true)
+    }
+
+    /// Remove every `key:*` token from the line. Returns `Ok(true)` when the
+    /// line changed.
+    pub fn remove_kv(&mut self, key: &str) -> Result<bool, TagError> {
+        if !is_valid_tag_name(key) {
+            return Err(TagError::Invalid);
+        }
+        if self.kv_value(key).is_none() {
+            return Ok(false);
+        }
+        let prefix = format!("{key}:");
+        let tokens: Vec<&str> = self
+            .raw
+            .split_whitespace()
+            .filter(|tok| !tok.starts_with(&prefix))
+            .collect();
+        let new_raw = tokens.join(" ");
+        self.replace_from_raw(&new_raw).map_err(TagError::Parse)?;
+        Ok(true)
+    }
+
+    /// First `key:value` pair on the line for `key`, ignoring quoted values
+    /// (which belong to `note:"…"`-style fields, not scalar marks).
+    fn kv_value(&self, key: &str) -> Option<(&str, &str)> {
+        self.raw
+            .split_whitespace()
+            .filter_map(|tok| tok.split_once(':'))
+            .find(|(k, v)| *k == key && !v.is_empty() && !v.starts_with('"'))
+    }
+
+    /// How many `key:*` tokens the line carries. Duplicates are legal todo.txt
+    /// but meaningless for single-valued marks, hence `set_kv`'s cleanup.
+    fn count_kv(&self, key: &str) -> usize {
+        let prefix = format!("{key}:");
+        self.raw
+            .split_whitespace()
+            .filter(|tok| tok.starts_with(&prefix))
+            .count()
+    }
+
     fn add_tag(
         &mut self,
         name: &str,
@@ -767,6 +853,63 @@ mod tests {
         for (a, b) in parsed.iter().zip(reparsed.iter()) {
             assert_eq!(a.raw, b.raw);
         }
+    }
+
+    #[test]
+    fn myday_tag_parsed_and_round_trips() {
+        let t = parse_line("(B) 2026-11-05 Practice sidecar @today myday:2026-11-16").unwrap();
+        assert_eq!(t.myday.as_deref(), Some("2026-11-16"));
+        // Unparsed storage keeps a malformed value intact through serialize.
+        let bad = parse_line("Task myday:soon").unwrap();
+        assert_eq!(bad.myday.as_deref(), Some("soon"));
+        assert_eq!(serialize(&[bad]), "Task myday:soon\n");
+    }
+
+    #[test]
+    fn set_kv_replaces_existing_value_in_place() {
+        let mut t = parse_line("Task alpha myday:2026-11-10 omega").unwrap();
+        assert!(t.set_kv("myday", "2026-11-16").unwrap());
+        assert_eq!(t.raw, "Task alpha myday:2026-11-16 omega");
+        assert_eq!(t.myday.as_deref(), Some("2026-11-16"));
+    }
+
+    #[test]
+    fn set_kv_appends_when_absent_and_is_idempotent() {
+        let mut t = parse_line("Task alpha").unwrap();
+        assert!(t.set_kv("myday", "2026-11-16").unwrap());
+        assert_eq!(t.raw, "Task alpha myday:2026-11-16");
+        assert!(!t.set_kv("myday", "2026-11-16").unwrap());
+    }
+
+    #[test]
+    fn set_kv_collapses_duplicate_keys() {
+        // Two `myday:` tokens would be ambiguous (`find_kv` is first-wins), so
+        // the setter keeps one: the called value, at the first position.
+        let mut t = parse_line("Task myday:2026-11-10 myday:2026-11-12").unwrap();
+        assert!(t.set_kv("myday", "2026-11-16").unwrap());
+        assert_eq!(t.raw, "Task myday:2026-11-16");
+    }
+
+    #[test]
+    fn set_kv_rejects_whitespace_and_bad_keys() {
+        let mut t = parse_line("Task").unwrap();
+        assert!(matches!(
+            t.set_kv("my day", "2026-11-16"),
+            Err(TagError::Invalid)
+        ));
+        assert!(matches!(
+            t.set_kv("myday", "2026 11 16"),
+            Err(TagError::Invalid)
+        ));
+    }
+
+    #[test]
+    fn remove_kv_drops_every_occurrence() {
+        let mut t = parse_line("Task myday:2026-11-10 keep myday:2026-11-12").unwrap();
+        assert!(t.remove_kv("myday").unwrap());
+        assert_eq!(t.raw, "Task keep");
+        assert!(t.myday.is_none());
+        assert!(!t.remove_kv("myday").unwrap());
     }
 
     #[test]

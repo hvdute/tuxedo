@@ -42,6 +42,9 @@ pub struct Prefs {
     /// `rec`, `t`, `note`). Config-only (no in-app toggle); see
     /// `Config::hide_unknown_keys`.
     pub hide_unknown_keys: bool,
+    /// Start the session with the My Day view filtered on; see
+    /// `Config::start_in_my_day`. Config-only (the `M` toggle is session-state).
+    pub start_in_my_day: bool,
     pub week_start: WeekStart,
     /// Whether the create/edit dialog opens the recurrence builder overlay
     /// for `rec:` / `/rec`. Config-only (no in-app toggle); see
@@ -70,6 +73,7 @@ impl Prefs {
             show_future: cfg.show_future.unwrap_or(false),
             hidden_keys: cfg.hidden_keys,
             hide_unknown_keys: cfg.hide_unknown_keys.unwrap_or(false),
+            start_in_my_day: cfg.start_in_my_day.unwrap_or(false),
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
         }
@@ -168,6 +172,7 @@ impl Prefs {
         cfg.show_future = Some(self.show_future);
         cfg.hidden_keys = self.hidden_keys.clone();
         cfg.hide_unknown_keys = Some(self.hide_unknown_keys);
+        cfg.start_in_my_day = Some(self.start_in_my_day);
         cfg.save()
     }
 }
