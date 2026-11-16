@@ -934,7 +934,7 @@ mod tests {
     fn append_and_prepend_and_replace() {
         let mut store = build_store("(A) 2026-05-01 do thing\n");
         store.append_at(0, "+work");
-        assert!(store.tasks()[0].projects.contains(&"work".to_string()));
+        assert!(store.tasks()[0].projects.iter().any(|p| p == "work"));
         store.prepend_at(0, "URGENT");
         // Prepend lands after the priority + creation date.
         assert!(store.tasks()[0].raw.starts_with("(A) 2026-05-01 URGENT"));
@@ -949,7 +949,7 @@ mod tests {
             store.remove_term_at(0, "+family"),
             EditOutcome::Saved { .. }
         ));
-        assert!(!store.tasks()[0].projects.contains(&"family".to_string()));
+        assert!(!store.tasks()[0].projects.iter().any(|p| p == "family"));
         assert!(matches!(
             store.remove_term_at(0, "+nope"),
             EditOutcome::TermNotFound

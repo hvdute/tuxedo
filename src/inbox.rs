@@ -262,7 +262,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(task.priority, None);
-        assert!(task.projects.contains(&"home".to_string()));
+        assert!(task.projects.iter().any(|p| p == "home"));
         assert_eq!(task.due.as_deref(), Some("2026-06-01"));
         assert_eq!(task.rec.as_deref(), Some("+1m"));
         assert_eq!(task.threshold.as_deref(), Some("-3d"));
