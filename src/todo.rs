@@ -174,9 +174,13 @@ fn collect_tokens(s: &str, sigil: char) -> Vec<String> {
     out
 }
 
-/// `key:value` extension keys tuxedo understands. Used only to whitelist
-/// row rendering under `hide_unknown_keys`; parsing stays independent.
-pub const KNOWN_KEYS: &[&str] = &["due", "rec", "t", "note", "myday"];
+/// `key:value` extension keys tuxedo understands. Used only to whitelist row
+/// rendering under `hide_unknown_keys`; parsing stays independent.
+///
+/// `myday` is deliberately absent: it is bookkeeping, and the `@today` context
+/// that `m` stamps alongside it already says the same thing in the row. It is
+/// still parsed (`Task::myday`) and still listed in the detail pane.
+pub const KNOWN_KEYS: &[&str] = &["due", "rec", "t", "note"];
 
 /// True when `k`/`v` look like a todo.txt `key:value` extension tag rather than
 /// ordinary prose that merely contains a colon. The shape gate keeps body text

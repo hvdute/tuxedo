@@ -622,6 +622,16 @@ mod tests {
     }
 
     #[test]
+    fn myday_is_hidden_but_its_context_is_not() {
+        // `myday:` is bookkeeping, not row content: `m` also stamps `@today`,
+        // which is what the row communicates.
+        assert_eq!(
+            body_text("Practice sidecar @today myday:2026-11-16", &[], true),
+            "Practice sidecar @today",
+        );
+    }
+
+    #[test]
     fn unknown_keys_collapse_whitespace() {
         // Leading, doubled, and trailing spaces from hidden tokens collapse.
         assert_eq!(

@@ -39,8 +39,9 @@ pub struct Prefs {
     /// Config-only (no in-app toggle); see `Config::hidden_keys`.
     pub hidden_keys: Vec<String>,
     /// Hide `key:value` tokens whose key isn't a tuxedo extension (`due`,
-    /// `rec`, `t`, `note`). Config-only (no in-app toggle); see
-    /// `Config::hide_unknown_keys`.
+    /// `rec`, `t`, `note`). On by default: rows read as todo.txt, and
+    /// machine-facing keys stay visible in the detail pane. Config-only (no
+    /// in-app toggle); see `Config::hide_unknown_keys`.
     pub hide_unknown_keys: bool,
     /// Start the session with the My Day view filtered on; see
     /// `Config::start_in_my_day`. Config-only (the `M` toggle is session-state).
@@ -72,7 +73,7 @@ impl Prefs {
             show_done: cfg.show_done.unwrap_or(false),
             show_future: cfg.show_future.unwrap_or(false),
             hidden_keys: cfg.hidden_keys,
-            hide_unknown_keys: cfg.hide_unknown_keys.unwrap_or(false),
+            hide_unknown_keys: cfg.hide_unknown_keys.unwrap_or(true),
             start_in_my_day: cfg.start_in_my_day.unwrap_or(false),
             week_start: cfg.week_start.unwrap_or(WeekStart::Sunday),
             recurrence_builder: cfg.recurrence_builder.unwrap_or(true),
@@ -174,5 +175,24 @@ impl Prefs {
         cfg.hide_unknown_keys = Some(self.hide_unknown_keys);
         cfg.start_in_my_day = Some(self.start_in_my_day);
         cfg.save()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn hiding_unknown_keys_is_the_default() {
+        // Rows read as todo.txt out of the box; `hide_unknown_keys = false` is
+        // the opt-out.
+        assert!(Prefs::from_config(Config::default()).hide_unknown_keys);
+        let cfg = Config {
+            hide_unknown_keys: Some(false),
+            ..Config::default()
+        };
+        assert!(!Prefs::from_config(cfg).hide_unknown_keys);
     }
 }

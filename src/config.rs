@@ -51,7 +51,8 @@ pub struct Config {
     /// Hide `key:value` tokens whose key is not one of the extensions
     /// tuxedo understands (`due`, `rec`, `t`, `note`). Config-only and
     /// display-only: the line is stored on disk untouched. Serialized as
-    /// `hide_unknown_keys = true`. Defaults to off (`None`).
+    /// `hide_unknown_keys = true`. On by default; set `false` to render every
+    /// token in full.
     pub hide_unknown_keys: Option<bool>,
     pub week_start: Option<WeekStart>,
     /// Open the TUI with the My Day view already filtered on: only tasks

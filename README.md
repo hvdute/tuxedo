@@ -704,23 +704,23 @@ block of `key: value` rows above **RAW**) and verbatim in **RAW** itself (a
 deliberate escape hatch). Searches still match hidden text; the hidden
 characters just aren't drawn.
 
-If you'd rather hide *every* `key:value` extension you don't recognize, flip
-on `hide_unknown_keys` instead of enumerating keys:
+Rows are also filtered automatically: any `key:value` token whose key is not
+one of the extensions tuxedo understands — `due`, `rec`, `t`, `note` — is
+dropped, so task lines read as todo.txt. That includes `myday:`, which is
+bookkeeping the `@today` context already conveys. To render every token in
+full, turn it off:
 
 ```toml
-hide_unknown_keys = true
+hide_unknown_keys = false
 ```
 
-With this on, any `key:value` token whose key is not one of the extensions
-tuxedo understands — `due`, `rec`, `t`, `note`, `myday` — is dropped from the
-task rows. Only tag-shaped tokens are candidates, so times like `09:30` and paths
-like `C:/logs` are never hidden. Matching is case-insensitive (so
-`Due:2026-01-01` stays, since it's a known key), and URL tokens like
-`https://example.com` are never hidden. It's display-only, exactly like
-`hide_keys`: the line on disk is untouched, both the custom-tag rows and
-**RAW** still show everything, searches still match hidden text, and the two
-settings compose — `hide_keys = uid, sync` keeps working alongside
-`hide_unknown_keys = true`.
+Only tag-shaped tokens are candidates, so times like `09:30` and paths like
+`C:/logs` are never hidden. Matching is case-insensitive (so `Due:2026-01-01`
+stays, since it's a known key), and URL tokens like `https://example.com` are
+never hidden. It's display-only, exactly like `hide_keys`: the line on disk is
+untouched, the detail pane still lists the tags and **RAW** still shows the
+line verbatim, searches still match hidden text, and the two settings compose
+— `hide_keys = uid, sync` keeps working alongside the default.
 
 ## Development
 

@@ -17,7 +17,7 @@ expression: buffer_to_text(&buf)
    detail sidebar              on  (] to toggle)                                                    
    show done in list           off  (H to toggle)                                                   
    show future in list         off  (F to toggle)                                                   
-   hide unknown tags           off  (config: hide_unknown_keys)                                     
+   hide unknown tags           on  (config: hide_unknown_keys)                                      
    start in my day             off  (config: start_in_my_day)                                       
                                                                                                     
  BEHAVIOR                                                                                           
