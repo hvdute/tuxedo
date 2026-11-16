@@ -3,7 +3,7 @@ use ratatui::text::{Line, Span};
 
 use crate::search::subseq_match_ci;
 use crate::theme::Theme;
-use crate::todo::{KNOWN_KEYS, Task, body_after_priority};
+use crate::todo::{KNOWN_KEYS, Task, body_after_priority, is_tag_shaped_kv};
 
 #[derive(Clone, Copy, Default)]
 pub struct RowOpts<'a> {
@@ -231,28 +231,6 @@ fn push_token_spans<'a>(
     if cursor < token.len() {
         spans.push(Span::styled(&token[cursor..], base_style));
     }
-}
-
-/// True when `k`/`v` look like a todo.txt `key:value` extension tag rather
-/// than ordinary prose that merely contains a colon. The shape gate keeps
-/// body text like `09:30` and `C:/logs/app.txt` from being erased when
-/// `hide_unknown_keys` is on: a tag key starts with an ASCII letter and is
-/// otherwise alphanumeric/`-`/`_`, and its value never starts with a path
-/// separator. Keys may contain digits, so `v1:beta` is still treated as a tag
-/// and hidden — intended, since digit-bearing keys like `f2:` are legitimate
-/// extension tags.
-fn is_tag_shaped_kv(k: &str, v: &str) -> bool {
-    let mut key_chars = k.chars();
-    let Some(first) = key_chars.next() else {
-        return false; // empty key
-    };
-    if !first.is_ascii_alphabetic() {
-        return false;
-    }
-    if !key_chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return false;
-    }
-    !v.is_empty() && !v.starts_with('/') && !v.starts_with('\\')
 }
 
 /// True when `token` should be omitted from the rendered body:

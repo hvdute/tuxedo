@@ -145,6 +145,46 @@ fn build_lines<'a>(
             ],
         ));
     }
+
+    // Custom `key:value` extensions get their own block so they're readable
+    // without dropping to RAW (which stays verbatim, hidden tags included).
+    // `due:` and quoted `note:` are excluded by `Task::metadata` because they
+    // already have rows above.
+    let metadata = t.metadata();
+    if !metadata.is_empty() {
+        rows.push(line_panel(theme, vec![Span::raw(" ")]));
+        rows.push(line_panel(
+            theme,
+            vec![Span::styled(
+                " METADATA",
+                Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+            )],
+        ));
+        for (key, value) in &metadata {
+            let label = format!(" {key:<9} ");
+            let label_w = label.chars().count();
+            // Long values (paths, URLs) wrap under the value column instead of
+            // running off the pane.
+            let mut chunks = wrap_words(value, wrap_w.saturating_sub(label_w)).into_iter();
+            let first = chunks.next().unwrap_or_default();
+            rows.push(line_panel(
+                theme,
+                vec![
+                    Span::styled(label, Style::default().fg(theme.dim)),
+                    Span::styled(first.join(" "), Style::default().fg(theme.fg)),
+                ],
+            ));
+            for chunk in chunks {
+                rows.push(line_panel(
+                    theme,
+                    vec![
+                        Span::raw(" ".repeat(label_w)),
+                        Span::styled(chunk.join(" "), Style::default().fg(theme.fg)),
+                    ],
+                ));
+            }
+        }
+    }
     rows.push(line_panel(theme, vec![Span::raw(" ")]));
     rows.push(line_panel(
         theme,
@@ -247,4 +287,68 @@ fn wrap_words(s: &str, width: usize) -> Vec<Vec<&str>> {
         out.push(acc);
     }
     out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::theme::MUTED;
+    use crate::todo::parse_line;
+
+    /// Rendered pane lines as plain text (trailing padding trimmed).
+    fn pane_lines(raw: &str) -> Vec<String> {
+        let task = parse_line(raw).unwrap();
+        build_lines(&MUTED, Some(&task), "2026-05-06", 34)
+            .into_iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn metadata_section_lists_custom_tags_before_raw() {
+        let lines = pane_lines(
+            "Call dentist @phone +health uid:abc-123 rec:+1w due:2026-05-08 note:\"see chart\"",
+        );
+        // METADATA sits above RAW and lists only the custom tags: `due` has its
+        // own row, and the quoted `note` is already a bullet.
+        let meta_at = lines.iter().position(|l| l.trim() == "METADATA").unwrap();
+        let raw_at = lines.iter().position(|l| l.trim() == "RAW").unwrap();
+        assert!(meta_at < raw_at, "{lines:?}");
+        let body: Vec<&str> = lines[meta_at + 1..raw_at]
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            body,
+            vec!["uid       abc-123", "rec       +1w"],
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn metadata_section_absent_without_custom_tags() {
+        let lines = pane_lines("(A) 2026-05-01 Call dentist +health @phone due:2026-05-08");
+        assert!(!lines.iter().any(|l| l.trim() == "METADATA"), "{lines:?}");
+    }
+
+    #[test]
+    fn metadata_long_value_wraps_under_value_column() {
+        // 34-col pane, 11-col label: a multi-word value wraps onto a
+        // continuation line indented under the value column.
+        let lines = pane_lines("Task src:\"alpha beta gamma delta epsilon zeta\"");
+        let key_at = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("src       alpha"))
+            .unwrap();
+        assert!(lines[key_at + 1].starts_with("           "), "{lines:?}");
+    }
 }

@@ -171,6 +171,28 @@ fn collect_tokens(s: &str, sigil: char) -> Vec<String> {
 /// row rendering under `hide_unknown_keys`; parsing stays independent.
 pub const KNOWN_KEYS: &[&str] = &["due", "rec", "t", "note"];
 
+/// True when `k`/`v` look like a todo.txt `key:value` extension tag rather than
+/// ordinary prose that merely contains a colon. The shape gate keeps body text
+/// like `09:30` and `C:/logs/app.txt` from being treated as metadata: a tag key
+/// starts with an ASCII letter and is otherwise alphanumeric/`-`/`_`, and its
+/// value is non-empty and doesn't start with a path separator. Keys may contain
+/// digits, so `v1:beta` is a tag — intended, since `f2:` is a legitimate key.
+pub fn is_tag_shaped_kv(k: &str, v: &str) -> bool {
+    is_valid_key(k) && !v.is_empty() && !v.starts_with('/') && !v.starts_with('\\')
+}
+
+/// Append a `(key, value)` pair unless it can't be metadata or is already
+/// recorded. First occurrence wins, matching `find_kv`'s dedupe rule.
+fn push_metadata(out: &mut Vec<(String, String)>, key: String, value: String) {
+    if !is_valid_key(&key) {
+        return;
+    }
+    if out.iter().any(|(k, _)| k.eq_ignore_ascii_case(&key)) {
+        return;
+    }
+    out.push((key, value));
+}
+
 /// Find the value of `key:value` for a specific key. Returns the first hit;
 /// later duplicates are ignored.
 fn find_kv(s: &str, key: &str) -> Option<String> {
@@ -244,6 +266,75 @@ pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
 }
 
 impl Task {
+    /// Extension `key:value` pairs for the detail pane's METADATA section, in
+    /// appearance order. Quoted values (`k:"two words"`) are included. Keys
+    /// that already render elsewhere are skipped: `due` has its own row, and a
+    /// quoted `note:"…"` is already a bullet in the notes list.
+    ///
+    /// Display-only: scans `raw`, never mutates it.
+    pub fn metadata(&self) -> Vec<(String, String)> {
+        let body = body_after_priority(&self.raw);
+        // Offset is kept so the two passes below can be merged back into
+        // appearance order.
+        let mut found: Vec<(usize, String, String)> = Vec::new();
+        // Quoted values can contain spaces, so a whitespace token walk can't
+        // see them. Pull them out first, then blank the span (same byte length,
+        // so recorded offsets stay valid) so the plain pass can't resurrect a
+        // `key:` fragment.
+        let mut scan = body.to_string();
+        while let Some(colon) = scan.find(":\"") {
+            let key_start = scan[..colon]
+                .rfind(char::is_whitespace)
+                .map_or(0, |i| i + 1);
+            let value_start = colon + 2;
+            let Some(rel_end) = scan[value_start..].find('"') else {
+                break; // unterminated quote: let the plain pass below handle it
+            };
+            let span_end = value_start + rel_end + 1;
+            found.push((
+                key_start,
+                scan[key_start..colon].to_string(),
+                scan[value_start..value_start + rel_end].to_string(),
+            ));
+            scan.replace_range(key_start..span_end, &" ".repeat(span_end - key_start));
+        }
+        // Plain pass. Byte indexing is safe here: every boundary comes from an
+        // ASCII whitespace byte, and UTF-8 continuation bytes never satisfy
+        // `is_ascii_whitespace`.
+        let bytes = scan.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if start == i {
+                break;
+            }
+            if let Some((k, v)) = scan[start..i].split_once(':')
+                && is_tag_shaped_kv(k, v)
+            {
+                found.push((start, k.to_string(), v.to_string()));
+            }
+        }
+        found.sort_by_key(|(pos, _, _)| *pos);
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (_, key, value) in found {
+            // `due` has its own row; a quoted `note:"…"` is already a bullet.
+            if key.eq_ignore_ascii_case("due") {
+                continue;
+            }
+            if key.eq_ignore_ascii_case("note") && self.notes.iter().any(|n| n == &value) {
+                continue;
+            }
+            push_metadata(&mut out, key, value);
+        }
+        out
+    }
+
     /// Mark this task complete as of `today`. No-op if already done.
     /// The serialized line follows todo.txt convention: `x DONE CREATED BODY`,
     /// where `BODY` has had any leading priority/created-date stripped. If the
@@ -676,5 +767,83 @@ mod tests {
         for (a, b) in parsed.iter().zip(reparsed.iter()) {
             assert_eq!(a.raw, b.raw);
         }
+    }
+
+    #[test]
+    fn metadata_lists_extension_tags_in_order() {
+        let t = parse_line("Call dentist @phone +health uid:abc rec:+1w t:2026-05-01").unwrap();
+        assert_eq!(
+            t.metadata(),
+            vec![
+                ("uid".to_string(), "abc".to_string()),
+                ("rec".to_string(), "+1w".to_string()),
+                ("t".to_string(), "2026-05-01".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn metadata_skips_due_and_quoted_note() {
+        // `due` has its own detail row and a quoted `note` is already a bullet.
+        let t = parse_line("Pay rent due:2026-05-15 note:\"see chart\" uid:9 naz:on").unwrap();
+        assert_eq!(
+            t.metadata(),
+            vec![
+                ("uid".to_string(), "9".to_string()),
+                ("naz".to_string(), "on".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn metadata_keeps_quoted_values_intact() {
+        let t = parse_line("Deploy src:\"two words\" uid:1").unwrap();
+        assert_eq!(
+            t.metadata(),
+            vec![
+                ("src".to_string(), "two words".to_string()),
+                ("uid".to_string(), "1".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn metadata_ignores_prose_that_merely_has_a_colon() {
+        // Times, paths, URLs and bare values are not tags.
+        let t = parse_line("Standup 09:30 copy C:/logs uid:1 see https://x.dev/y").unwrap();
+        assert_eq!(t.metadata(), vec![("uid".to_string(), "1".to_string())]);
+    }
+
+    #[test]
+    fn metadata_first_occurrence_wins_case_insensitively() {
+        let t = parse_line("Task uid:first UID:second").unwrap();
+        assert_eq!(t.metadata(), vec![("uid".to_string(), "first".to_string())]);
+    }
+
+    #[test]
+    fn metadata_strips_done_and_priority_prefixes() {
+        let t = parse_line("x 2026-05-05 2026-05-01 (A) Submit report uid:7").unwrap();
+        assert_eq!(t.metadata(), vec![("uid".to_string(), "7".to_string())]);
+    }
+
+    #[test]
+    fn metadata_keeps_appearance_order_across_quoted_values() {
+        // The quoted pass runs first but must not hoist its pair: the pane
+        // shows keys in the order they appear on the line.
+        let t = parse_line("Deploy uid:1 src:\"two words\" naz:on").unwrap();
+        assert_eq!(
+            t.metadata(),
+            vec![
+                ("uid".to_string(), "1".to_string()),
+                ("src".to_string(), "two words".to_string()),
+                ("naz".to_string(), "on".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn metadata_empty_without_extension_tags() {
+        let t = parse_line("(A) 2026-05-01 Call dentist +health @phone").unwrap();
+        assert!(t.metadata().is_empty());
     }
 }
