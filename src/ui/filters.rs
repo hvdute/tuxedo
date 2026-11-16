@@ -13,7 +13,17 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     super::fill_bg(frame, area, Style::default().bg(theme.panel));
 
     let projects = ordered_unique(app.tasks(), |t| &t.projects);
-    let contexts = ordered_unique(app.tasks(), |t| &t.contexts);
+    let mut contexts = ordered_unique(app.tasks(), |t| &t.contexts);
+    // My Day membership is a `myday:` value, not a `@today` tag, so a
+    // hand-edited line can be on today's list without the context. Inject the
+    // row anyway: the sidebar is where "which view am I in" is answered, and a
+    // selected row is only meaningful if it's visible.
+    let my_day_count = app
+        .tasks()
+        .iter()
+        .filter(|t| !t.done && t.myday.as_deref() == Some(app.today()))
+        .count();
+    ensure_today_row(&mut contexts, app.filter.my_day, my_day_count);
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(line_pad(
@@ -55,7 +65,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(hint_row(theme, "@context", theme.context));
     } else {
         for (name, count) in &contexts {
-            let active = app.filter.context.as_deref() == Some(name.as_str());
+            let active = context_is_active(app.filter(), name);
             lines.push(filter_row(theme, "@", name, *count, active, theme.context));
         }
     }
@@ -94,6 +104,21 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(para, area);
 }
 
+/// True when a context row renders as selected: it is the explicit `@context`
+/// filter, or it is `@today` while the My Day view is on. My Day is a view of
+/// `@today`, so the sidebar shows it selected instead of a separate banner.
+fn context_is_active(filter: &Filter, name: &str) -> bool {
+    filter.context.as_deref() == Some(name) || (filter.my_day && name == "today")
+}
+
+/// Add a `@today` row (with `count` tasks) when My Day is active but no task
+/// currently carries the context.
+fn ensure_today_row(contexts: &mut Vec<(String, usize)>, my_day: bool, count: usize) {
+    if my_day && !contexts.iter().any(|(name, _)| name == "today") {
+        contexts.push(("today".to_string(), count));
+    }
+}
+
 fn filter_row<'a>(
     theme: &Theme,
     sigil: &str,
@@ -129,4 +154,50 @@ fn hint_row<'a>(theme: &Theme, token: &'a str, token_color: ratatui::style::Colo
 
 fn line_pad<'a>(theme: &Theme, spans: Vec<Span<'a>>) -> Line<'a> {
     Line::from(spans).style(Style::default().bg(theme.panel))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn filter(context: Option<&str>, my_day: bool) -> Filter {
+        Filter {
+            context: context.map(String::from),
+            my_day,
+            ..Filter::default()
+        }
+    }
+
+    #[test]
+    fn my_day_selects_the_today_context_row() {
+        assert!(context_is_active(&filter(None, true), "today"));
+        assert!(!context_is_active(&filter(None, true), "home"));
+        assert!(!context_is_active(&filter(None, false), "today"));
+    }
+
+    #[test]
+    fn explicit_context_filter_still_selects_its_row_alongside_my_day() {
+        assert!(context_is_active(&filter(Some("home"), true), "home"));
+        assert!(context_is_active(&filter(Some("home"), true), "today"));
+        assert!(!context_is_active(&filter(Some("home"), true), "work"));
+    }
+
+    #[test]
+    fn today_row_is_injected_only_when_missing_and_my_day_is_on() {
+        let mut contexts = vec![("home".to_string(), 3)];
+        ensure_today_row(&mut contexts, false, 2);
+        assert_eq!(contexts, vec![("home".to_string(), 3)]);
+
+        ensure_today_row(&mut contexts, true, 2);
+        assert_eq!(
+            contexts,
+            vec![("home".to_string(), 3), ("today".to_string(), 2)]
+        );
+
+        // Already present: no duplicate row, count untouched.
+        ensure_today_row(&mut contexts, true, 99);
+        assert_eq!(contexts.len(), 2);
+        assert_eq!(contexts[1].1, 2);
+    }
 }

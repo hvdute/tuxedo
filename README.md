@@ -475,11 +475,13 @@ removes both the `myday:` token and the `@today` context, leaving the line
 byte-identical to before — that also means a manual `@today` you added yourself
 is stripped on toggle-off.
 
-`M` filters the list to today's stamped tasks; `M` again clears it. The
-status bar carries a `MY DAY` chip while the view is on, and the header adds
-`filter:MY DAY` when there is room — the chip is the indicator that survives
-narrow terminals, where the header's right side is clipped. Like `fp` / `fc`, it is session state and is not written to
-config. To open straight into that view, set:
+`M` filters the list to today's stamped tasks; `M` again clears it. While it
+is on, the filter sidebar shows `@today` as selected (inserted even when no
+task carries the context yet), so the active view is visible at a glance
+without a separate banner; the header adds `filter:MY DAY` when there is
+room. Like `fp` / `fc`, it is session state and is not written to config.
+
+To open straight into that view, set:
 
 ```toml
 start_in_my_day = true
