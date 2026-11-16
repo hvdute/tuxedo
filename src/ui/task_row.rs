@@ -233,12 +233,34 @@ fn push_token_spans<'a>(
     }
 }
 
+/// True when `k`/`v` look like a todo.txt `key:value` extension tag rather
+/// than ordinary prose that merely contains a colon. The shape gate keeps
+/// body text like `09:30` and `C:/logs/app.txt` from being erased when
+/// `hide_unknown_keys` is on: a tag key starts with an ASCII letter and is
+/// otherwise alphanumeric/`-`/`_`, and its value never starts with a path
+/// separator. Keys may contain digits, so `v1:beta` is still treated as a tag
+/// and hidden — intended, since digit-bearing keys like `f2:` are legitimate
+/// extension tags.
+fn is_tag_shaped_kv(k: &str, v: &str) -> bool {
+    let mut key_chars = k.chars();
+    let Some(first) = key_chars.next() else {
+        return false; // empty key
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    if !key_chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return false;
+    }
+    !v.is_empty() && !v.starts_with('/') && !v.starts_with('\\')
+}
+
 /// True when `token` should be omitted from the rendered body:
-/// a `key:value` pair whose key (case-insensitively) appears in
+/// a tag-shaped `key:value` pair whose key (case-insensitively) appears in
 /// `hidden_keys`, or — when `hide_unknown_keys` is on — whose key is not a
 /// tuxedo extension (`todo::KNOWN_KEYS`). URL tokens are never hidden so
-/// `https://x` isn't mistaken for a `https` key. Tokens without a non-empty
-/// key *and* value are kept.
+/// `https://x` isn't mistaken for a `https` key, and non-tag-shaped tokens
+/// (times, paths, prose) are always kept.
 fn is_hidden_kv(token: &str, opts: RowOpts<'_>) -> bool {
     // Only a well-formed `key:value` pair is ever hidden. `split_once` is
     // cheap; unlike the old `hidden_keys`-only check there's no empty-list
@@ -248,11 +270,13 @@ fn is_hidden_kv(token: &str, opts: RowOpts<'_>) -> bool {
     let Some((k, v)) = token.split_once(':') else {
         return false;
     };
-    if k.is_empty() || v.is_empty() {
-        return false;
-    }
     // URLs carry a `:` but must never be treated as a `key:value` pair.
     if is_url_token(token) {
+        return false;
+    }
+    // Both hide branches below share this gate, so ordinary prose containing
+    // a colon is never a candidate.
+    if !is_tag_shaped_kv(k, v) {
         return false;
     }
     if opts.hidden_keys.iter().any(|h| h.eq_ignore_ascii_case(k)) {
@@ -648,5 +672,30 @@ mod tests {
     fn hide_unknown_keys_off_renders_unchanged() {
         let raw = "Call dentist uid:abc-123 sync:on";
         assert_eq!(body_text(raw, &[], false), raw);
+    }
+
+    #[test]
+    fn non_tag_shaped_colons_are_never_hidden() {
+        // A time and a Windows-style path both contain a colon but aren't
+        // tag-shaped; they must survive verbatim.
+        assert_eq!(
+            body_text("Standup 09:30 with team", &[], true),
+            "Standup 09:30 with team",
+        );
+        assert_eq!(
+            body_text("Copy to C:/logs/app.txt", &[], true),
+            "Copy to C:/logs/app.txt",
+        );
+    }
+
+    #[test]
+    fn tag_shaped_unknown_keys_still_hidden() {
+        // The shape gate must not weaken real tag hiding, including the
+        // existing case-insensitive match on uppercase keys.
+        assert_eq!(
+            body_text("Call dentist uid:abc-123", &[], true),
+            "Call dentist",
+        );
+        assert_eq!(body_text("Call UID:a dentist", &[], true), "Call dentist");
     }
 }

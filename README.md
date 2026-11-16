@@ -670,12 +670,13 @@ hide_unknown_keys = true
 
 With this on, any `key:value` token whose key is not one of the extensions
 tuxedo understands — `due`, `rec`, `t`, `note` — is dropped from the task
-rows. Matching is case-insensitive (so `Due:2026-01-01` stays, since it's a
-known key), and URL tokens like `https://example.com` are never hidden. It's
-display-only, exactly like `hide_keys`: the line on disk is untouched, the
-**RAW** section still shows everything, searches still match hidden text, and
-the two settings compose — `hide_keys = uid, sync` keeps working alongside
-`hide_unknown_keys = true`.
+rows. Only tag-shaped tokens are candidates, so times like `09:30` and paths
+like `C:/logs` are never hidden. Matching is case-insensitive (so
+`Due:2026-01-01` stays, since it's a known key), and URL tokens like
+`https://example.com` are never hidden. It's display-only, exactly like
+`hide_keys`: the line on disk is untouched, the **RAW** section still shows
+everything, searches still match hidden text, and the two settings compose —
+`hide_keys = uid, sync` keeps working alongside `hide_unknown_keys = true`.
 
 ## Development
 
