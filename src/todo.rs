@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Why a line couldn't be parsed into a `Task`. Only `Empty` exists today —
 /// the parser is permissive enough that almost anything else produces a
@@ -270,10 +270,45 @@ pub fn serialize(tasks: &[Task]) -> String {
 
 /// Atomically write `body` to `path` (write to .tmp sibling, rename).
 pub fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // Write through symlinks instead of replacing them: `rename` onto a link
+    // swaps the link itself for a regular file, which silently detaches a
+    // vault/dotfiles checkout from the file the app keeps editing. Resolving
+    // first keeps both properties — the link survives *and* the write stays
+    // atomic for the real target.
+    let target = resolve_symlink(path);
+    // Same sibling name the writer has always used, so anything that probes
+    // (or blocks) `todo.tmp` still lines up with reality.
+    let tmp = target.with_extension("tmp");
     std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)?;
+    std::fs::rename(&tmp, &target)?;
     Ok(())
+}
+
+/// Follow a chain of symlinks to the path that should actually be written.
+/// Returns `path` when it isn't a link. A dangling link resolves to the
+/// missing target it points at, so the first write creates that file and the
+/// link keeps working. The hop limit stops a symlink cycle from hanging here
+/// (the eventual `rename` fails loudly instead).
+pub fn resolve_symlink(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..16 {
+        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+            // Missing (or dangling): write where the last hop pointed.
+            return current;
+        };
+        if !meta.file_type().is_symlink() {
+            return current;
+        }
+        let Ok(dest) = std::fs::read_link(&current) else {
+            return current;
+        };
+        current = if dest.is_absolute() {
+            dest
+        } else {
+            current.parent().unwrap_or(Path::new(".")).join(dest)
+        };
+    }
+    current
 }
 
 impl Task {
@@ -857,6 +892,56 @@ mod tests {
         for (a, b) in parsed.iter().zip(reparsed.iter()) {
             assert_eq!(a.raw, b.raw);
         }
+    }
+
+    #[test]
+    fn write_atomic_preserves_a_symlinked_file() {
+        // Regression: `rename` onto a link swaps the link for a regular file,
+        // detaching a vault/dotfiles checkout from the app's writes.
+        let dir = std::env::temp_dir().join(format!("tuxedo-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let target = dir.join("vault/todo.txt");
+        std::fs::write(&target, "old\n").unwrap();
+        let link = dir.join("run/todo.txt");
+        std::os::unix::fs::symlink("../vault/todo.txt", &link).unwrap();
+
+        write_atomic(&link, "new\n").unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_creates_a_dangling_symlink_target() {
+        let dir = std::env::temp_dir().join(format!("tuxedo-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let link = dir.join("run/todo.txt");
+        std::os::unix::fs::symlink("../vault/todo.txt", &link).unwrap();
+
+        // First write lands at the link's destination, not on the link.
+        let _ = std::fs::create_dir_all(dir.join("vault"));
+        write_atomic(&link, "hello\n").unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("vault/todo.txt")).unwrap(),
+            "hello\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

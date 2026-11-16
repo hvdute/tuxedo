@@ -1346,6 +1346,10 @@ fn apply_action(app: &mut App, action: Action) {
             } else if has_search {
                 app.draft_clear();
                 app.clear_search();
+            } else if app.filter().my_day {
+                // My Day is a view filter like the others, so Esc unwinds it
+                // before touching selection or the view itself.
+                app.toggle_my_day_filter();
             } else if !app.selection.is_empty() {
                 app.selection.clear();
             } else if app.mode == Mode::Visual {
@@ -1891,6 +1895,20 @@ mod tests {
         apply_action(&mut app, Action::ToggleMyDay);
         assert_eq!(task_lines(&app)[0], "Practice sidecar +homelab");
         assert_eq!(app.flash_active(), Some("my day: removed"));
+    }
+
+    #[test]
+    fn esc_exits_the_my_day_view() {
+        // `M` is the toggle, but Esc is the documented "back out" key: it must
+        // clear the view filter rather than leaving the list silently short.
+        let mut app = build_app_with_archive("today task myday:2026-05-06\nplain\n", None);
+        app.prefs.sort = Sort::File;
+        apply_action(&mut app, Action::ToggleMyDayFilter);
+        assert_eq!(app.visible_indices(), &[0]);
+
+        apply_action(&mut app, Action::EscapeStack);
+        assert!(!app.filter().my_day);
+        assert_eq!(app.visible_indices(), &[0, 1]);
     }
 
     #[test]

@@ -91,15 +91,15 @@ impl Config {
         }
     }
 
-    /// Write a config file to an explicit path. Writes directly through a
-    /// symlink when the path is one (preserving the link), otherwise uses
-    /// atomic tmp-then-rename so concurrent writers don't clobber each other.
+    /// Write a config file to an explicit path, atomically (tmp-then-rename)
+    /// so a crash or concurrent writer can't leave a half-written file.
+    ///
+    /// Symlinks are resolved first, so a config deployed from a dotfiles repo
+    /// is updated *at its source*: renaming onto the link would replace it
+    /// with a regular file and quietly detach the repo.
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
         let body = serialize(self);
-        if path.is_symlink() {
-            // Write directly through the symlink to preserve it.
-            return fs::write(path, body);
-        }
+        let path = &crate::todo::resolve_symlink(path);
         // Atomic write: tmp-then-rename.
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -195,6 +195,10 @@ export DONE_FILE="$TODO_DIR/done.txt"
 ```
 
 Edits are persisted on every change via atomic write (write `.tmp`, rename).
+Symlinks are resolved first, so a `todo.txt` / `done.txt` / `config.toml`
+deployed from a dotfiles repo or notes vault is updated at its source and the
+link survives — `rename` would otherwise replace the link with a regular
+file.
 
 If the file changes on disk (another editor, a sync client, a script),
 tuxedo notices on the next keypress, or within ~250 ms while idle, and
