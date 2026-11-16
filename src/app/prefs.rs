@@ -112,7 +112,8 @@ impl Prefs {
     pub fn cycle_sort(&mut self) -> String {
         self.sort = match self.sort {
             Sort::Priority => Sort::Due,
-            Sort::Due => Sort::File,
+            Sort::Due => Sort::Created,
+            Sort::Created => Sort::File,
             Sort::File => Sort::Priority,
         };
         format!("sort: {}", self.sort)

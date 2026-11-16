@@ -62,7 +62,10 @@ impl App {
         let week_start = &self.week_start;
 
         let groups: Vec<GroupKey> = match self.prefs.sort {
-            Sort::File => vec![GroupKey::None; idxs.len()],
+            // Created and File are flat lists: neither has a natural bucket
+            // header, and inventing one (per-day sections) would bury the
+            // newest tasks behind chrome.
+            Sort::File | Sort::Created => vec![GroupKey::None; idxs.len()],
             Sort::Priority => idxs
                 .iter()
                 .map(|&i| GroupKey::ListPriority(tasks[i].priority))

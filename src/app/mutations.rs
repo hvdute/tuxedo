@@ -19,6 +19,7 @@ fn same_sort_key(sort: Sort, a: &Task, b: &Task) -> bool {
     match sort {
         Sort::Priority => a.priority == b.priority && a.due == b.due,
         Sort::Due => a.due == b.due,
+        Sort::Created => a.created_date == b.created_date,
         Sort::File => true,
     }
 }
@@ -129,6 +130,7 @@ impl App {
                 self.flash(match self.prefs.sort {
                     Sort::Priority => "edge of priority/due group",
                     Sort::Due => "edge of due-date group",
+                    Sort::Created => "edge of creation-date group",
                     Sort::File => "edge of list",
                 });
             }

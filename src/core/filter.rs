@@ -81,6 +81,7 @@ pub fn sort_by_prefs(idxs: &mut [usize], tasks: &[Task], sort: Sort) {
     match sort {
         Sort::Priority => idxs.sort_by(cmp_priority(tasks)),
         Sort::Due => idxs.sort_by(cmp_due(tasks)),
+        Sort::Created => idxs.sort_by(cmp_created(tasks)),
         Sort::File => { /* preserve order */ }
     }
 }
@@ -231,6 +232,22 @@ fn cmp_due(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
     }
 }
 
+/// Sort by creation date descending — newest first, since the point is to
+/// surface what was added most recently. Tasks with no creation date (hand-
+/// written lines, imports) go last regardless. `sort_by` is stable, so ties
+/// keep file order instead of inverting it.
+fn cmp_created(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
+    |&a, &b| match (
+        tasks[a].created_date.as_deref(),
+        tasks[b].created_date.as_deref(),
+    ) {
+        (Some(x), Some(y)) => y.cmp(x),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 /// Order projects/contexts the same way the filter sidebar does:
 /// count descending, then name ascending. Used by both the picker and
 /// the sidebar so j/k advances visibly down the list.
@@ -372,6 +389,24 @@ mod tests {
         let mut indices = vec![0, 1, 2, 3, 4, 5];
         sort_by_prefs(&mut indices, &tasks, Sort::Priority);
         assert_eq!(indices, [3, 2, 4, 0, 1, 5]);
+    }
+
+    #[test]
+    fn created_sort_is_newest_first_with_undated_last() {
+        let tasks = crate::todo::parse_file(
+            "2026-05-01 older\nno date here\n2026-05-09 newest\n2026-05-05 middle\nalso undated\n2026-05-09 tied later\n",
+        );
+        let mut indices = vec![0, 1, 2, 3, 4, 5];
+        sort_by_prefs(&mut indices, &tasks, Sort::Created);
+        // Newest first; equal dates keep file order; undated rows last.
+        assert_eq!(indices, [2, 5, 3, 0, 1, 4]);
+    }
+
+    #[test]
+    fn sort_round_trips_through_display_strings() {
+        for sort in [Sort::Priority, Sort::Due, Sort::Created, Sort::File] {
+            assert_eq!(sort.as_str().parse::<Sort>(), Ok(sort), "{sort:?}");
+        }
     }
 
     #[test]

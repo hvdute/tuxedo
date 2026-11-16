@@ -70,6 +70,8 @@ impl View {
 pub enum Sort {
     Priority,
     Due,
+    /// Newest creation date first; tasks without one fall to the bottom.
+    Created,
     File,
 }
 
@@ -78,6 +80,7 @@ impl Sort {
         match self {
             Sort::Priority => "priority",
             Sort::Due => "due",
+            Sort::Created => "created",
             Sort::File => "file",
         }
     }
@@ -95,6 +98,7 @@ impl FromStr for Sort {
         match s {
             "priority" => Ok(Sort::Priority),
             "due" => Ok(Sort::Due),
+            "created" => Ok(Sort::Created),
             "file" => Ok(Sort::File),
             _ => Err(()),
         }
