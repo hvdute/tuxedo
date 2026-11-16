@@ -149,15 +149,17 @@ fn build_lines<'a>(
     // Custom `key:value` extensions get their own block so they're readable
     // without dropping to RAW (which stays verbatim, hidden tags included).
     // `due:` and quoted `note:` are excluded by `Task::metadata` because they
-    // already have rows above.
+    // already have rows above. A dim rule marks the block instead of a labelled
+    // header: the keys are arbitrary, so a label would only add noise.
     let metadata = t.metadata();
     if !metadata.is_empty() {
+        let rule: String = std::iter::repeat_n('─', wrap_w.saturating_sub(1)).collect();
         rows.push(line_panel(theme, vec![Span::raw(" ")]));
         rows.push(line_panel(
             theme,
             vec![Span::styled(
-                " METADATA",
-                Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+                format!(" {rule}"),
+                Style::default().fg(theme.dim),
             )],
         ));
         for (key, value) in &metadata {
@@ -317,12 +319,17 @@ mod tests {
         let lines = pane_lines(
             "Call dentist @phone +health uid:abc-123 rec:+1w due:2026-05-08 note:\"see chart\"",
         );
-        // METADATA sits above RAW and lists only the custom tags: `due` has its
-        // own row, and the quoted `note` is already a bullet.
-        let meta_at = lines.iter().position(|l| l.trim() == "METADATA").unwrap();
+        // The block sits above RAW behind a dim rule, with no labelled header:
+        // only the custom tags appear, since `due` has its own row and the
+        // quoted `note` is already a bullet.
+        let rule_at = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with('─'))
+            .unwrap();
+        assert!(!lines.iter().any(|l| l.contains("METADATA")), "{lines:?}");
         let raw_at = lines.iter().position(|l| l.trim() == "RAW").unwrap();
-        assert!(meta_at < raw_at, "{lines:?}");
-        let body: Vec<&str> = lines[meta_at + 1..raw_at]
+        assert!(rule_at < raw_at, "{lines:?}");
+        let body: Vec<&str> = lines[rule_at + 1..raw_at]
             .iter()
             .map(|l| l.trim())
             .filter(|l| !l.is_empty())
@@ -335,9 +342,9 @@ mod tests {
     }
 
     #[test]
-    fn metadata_section_absent_without_custom_tags() {
+    fn metadata_block_absent_without_custom_tags() {
         let lines = pane_lines("(A) 2026-05-01 Call dentist +health @phone due:2026-05-08");
-        assert!(!lines.iter().any(|l| l.trim() == "METADATA"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains('─')), "{lines:?}");
     }
 
     #[test]

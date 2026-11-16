@@ -488,7 +488,7 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
   note actions (`o` / `O`): relative paths resolve under `notes_dir`, then
   `$NOTES_DIR`, then `~/notes`. Keys you'd rather not see can be hidden from
   the rows via [`hide_keys`](#hiding-keyvalue-tags); the rest are listed in
-  the detail pane's **METADATA** section
+  the detail pane, above **RAW**
 - `due:` in the `/`-search box also accepts a range, using the same offset
   grammar as `rec:` and `t:`: `due:+1w` matches anything due between today
   and 7 days from now, `due:-3d` matches anything due between 3 days ago and
@@ -658,9 +658,10 @@ hide_keys = uid, sync
 ```
 
 Matching is case-insensitive. Hiding is purely visual — the tags stay on
-disk untouched, still serialize, and still show in the detail pane's
-**METADATA** block and verbatim in **RAW** (a deliberate escape hatch).
-Searches still match hidden text; the hidden characters just aren't drawn.
+disk untouched, still serialize, and still show in the detail pane (as a
+block of `key: value` rows above **RAW**) and verbatim in **RAW** itself (a
+deliberate escape hatch). Searches still match hidden text; the hidden
+characters just aren't drawn.
 
 If you'd rather hide *every* `key:value` extension you don't recognize, flip
 on `hide_unknown_keys` instead of enumerating keys:
@@ -675,8 +676,8 @@ rows. Only tag-shaped tokens are candidates, so times like `09:30` and paths
 like `C:/logs` are never hidden. Matching is case-insensitive (so
 `Due:2026-01-01` stays, since it's a known key), and URL tokens like
 `https://example.com` are never hidden. It's display-only, exactly like
-`hide_keys`: the line on disk is untouched, the **METADATA** and **RAW**
-sections still show everything, searches still match hidden text, and the two
+`hide_keys`: the line on disk is untouched, both the custom-tag rows and
+**RAW** still show everything, searches still match hidden text, and the two
 settings compose — `hide_keys = uid, sync` keeps working alongside
 `hide_unknown_keys = true`.
 
