@@ -471,8 +471,10 @@ removes both the `myday:` token and the `@today` context, leaving the line
 byte-identical to before — that also means a manual `@today` you added yourself
 is stripped on toggle-off.
 
-`M` filters the list to today's stamped tasks (the header shows `MY DAY`);
-`M` again clears it. Like `fp` / `fc`, it is session state and is not written to
+`M` filters the list to today's stamped tasks; `M` again clears it. The
+status bar carries a `MY DAY` chip while the view is on, and the header adds
+`filter:MY DAY` when there is room — the chip is the indicator that survives
+narrow terminals, where the header's right side is clipped. Like `fp` / `fc`, it is session state and is not written to
 config. To open straight into that view, set:
 
 ```toml

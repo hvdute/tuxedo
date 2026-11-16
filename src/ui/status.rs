@@ -87,18 +87,32 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         .active()
         .map(|c| format!(" {c}…"))
         .unwrap_or_default();
-    // Layout: mode chip on left, hint in middle, right text right-aligned.
+    // Layout: mode chip on left, an optional MY DAY chip, hint in the middle,
+    // right text right-aligned. The My Day chip exists because the header's
+    // `filter:` span can be clipped on narrow terminals — this one sits in a
+    // fixed-width slot, so the active view is always reported.
     let chip_text = format!(" {mode_label}{chord_suffix} ");
     let chip_w = chip_text.chars().count() as u16;
+    let my_day_text = if app.filter().my_day {
+        " MY DAY ".to_string()
+    } else {
+        String::new()
+    };
+    let my_day_w = my_day_text.chars().count() as u16;
     let update_w = update_suffix
         .as_deref()
         .map(|s| s.chars().count() as u16)
         .unwrap_or(0);
     let right_w = right_text.chars().count() as u16 + update_w + 1;
-    let middle_w = area.width.saturating_sub(chip_w).saturating_sub(right_w);
+    let middle_w = area
+        .width
+        .saturating_sub(chip_w)
+        .saturating_sub(my_day_w)
+        .saturating_sub(right_w);
 
-    let [chip_area, mid_area, right_area] = Layout::horizontal([
+    let [chip_area, my_day_area, mid_area, right_area] = Layout::horizontal([
         Constraint::Length(chip_w),
+        Constraint::Length(my_day_w),
         Constraint::Length(middle_w),
         Constraint::Length(right_w),
     ])
@@ -113,6 +127,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ))
     .style(Style::default().bg(theme.statusbar));
     frame.render_widget(chip, chip_area);
+
+    if !my_day_text.is_empty() {
+        let chip = Paragraph::new(Span::styled(
+            my_day_text,
+            Style::default()
+                .fg(theme.context)
+                .bg(theme.statusbar)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .style(Style::default().bg(theme.statusbar));
+        frame.render_widget(chip, my_day_area);
+    }
 
     let mid_line = Line::from(vec![
         Span::raw("  "),
