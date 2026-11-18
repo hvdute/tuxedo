@@ -32,8 +32,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   meta = {
     description = "Fast, keyboard-driven terminal UI for todo.txt";
-    homepage = "https://github.com/webstonehq/tuxedo";
-    changelog = "https://github.com/webstonehq/tuxedo/releases/tag/${finalAttrs.src.tag}";
+    homepage = "https://github.com/hvdute/tuxedo";
+    changelog = "https://github.com/hvdute/tuxedo/releases/tag/${finalAttrs.src.tag}";
     license = lib.licenses.mit;
     mainProgram = "tuxedo";
   };

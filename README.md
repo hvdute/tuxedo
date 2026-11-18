@@ -8,8 +8,8 @@ hand-tuned themes — all in a single static binary.
 brew install tuxedo
 ```
 
-[![CI](https://github.com/webstonehq/tuxedo/actions/workflows/ci.yml/badge.svg)](https://github.com/webstonehq/tuxedo/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/webstonehq/tuxedo?logo=github)](https://github.com/webstonehq/tuxedo/releases/latest)
+[![CI](https://github.com/hvdute/tuxedo/actions/workflows/ci.yml/badge.svg)](https://github.com/hvdute/tuxedo/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hvdute/tuxedo?logo=github)](https://github.com/hvdute/tuxedo/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 [![Rust](https://img.shields.io/badge/rust-2024-orange.svg?logo=rust)](https://www.rust-lang.org)
 
@@ -71,7 +71,7 @@ picker in sorted filename order. Ready-made themes live in
 ```sh
 mkdir -p ~/.config/tuxedo/themes
 curl -o ~/.config/tuxedo/themes/gruvbox-dark-soft.toml \
-  https://raw.githubusercontent.com/webstonehq/tuxedo/main/docs/themes/gruvbox-dark-soft.toml
+  https://raw.githubusercontent.com/hvdute/tuxedo/main/docs/themes/gruvbox-dark-soft.toml
 ```
 
 <details>
@@ -128,20 +128,20 @@ brew install tuxedo
 
 ### Prebuilt binaries
 
-Download the archive for your platform from the [latest release](https://github.com/webstonehq/tuxedo/releases/latest) and put `tuxedo` on your `PATH`.
+Download the archive for your platform from the [latest release](https://github.com/hvdute/tuxedo/releases/latest) and put `tuxedo` on your `PATH`.
 
 Targets: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`. Each archive ships with a `.sha256` checksum.
 
 ### From source
 
 ```sh
-cargo install --git https://github.com/webstonehq/tuxedo
+cargo install --git https://github.com/hvdute/tuxedo
 ```
 
 Or clone and build:
 
 ```sh
-git clone https://github.com/webstonehq/tuxedo
+git clone https://github.com/hvdute/tuxedo
 cd tuxedo
 cargo build --release
 ./target/release/tuxedo [FILE]
@@ -760,7 +760,7 @@ plain `cargo` commands if you don't use [mise](https://mise.jdx.dev/).
 
 ## Roadmap
 
-See [github.com/webstonehq/tuxedo/issues](https://github.com/webstonehq/tuxedo/issues).
+See [github.com/hvdute/tuxedo/issues](https://github.com/hvdute/tuxedo/issues).
 
 ## Contributing
 
