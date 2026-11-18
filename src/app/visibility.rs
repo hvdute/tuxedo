@@ -81,7 +81,13 @@ impl App {
 
     fn rebuild_archive_cache(&mut self) {
         let archive = self.store.archive().tasks();
-        let mut idxs: Vec<usize> = (0..archive.len()).collect();
+        let today = self.store.today();
+        // Resolved once, not per task — same contract as the list cache.
+        let needle = (!self.filter.search.is_empty())
+            .then(|| filter::resolve_needle(&self.filter.search, today));
+        let mut idxs: Vec<usize> = (0..archive.len())
+            .filter(|&i| filter::passes_user_filter(&archive[i], &self.filter, needle.as_ref()))
+            .collect();
         idxs.sort_by(|&a, &b| {
             archive[b]
                 .done_date
@@ -276,6 +282,90 @@ mod tests {
         let changed = app.refresh_today("2026-05-06".into());
         assert!(!changed);
         assert_eq!(app.today(), "2026-05-06");
+    }
+
+    /// Build an app whose archive holds `done_raw`, in Archive view.
+    fn build_archive_app(done_raw: &str) -> App {
+        let mut app = build_app("a\n");
+        let path = app.archive().path().to_path_buf();
+        app.store.archive =
+            crate::app::Archive::for_test(crate::todo::parse_file(done_raw), String::new(), path);
+        app.set_view(View::Archive);
+        app
+    }
+
+    #[test]
+    fn archive_project_filter_narrows_rows_and_keeps_absolute_indices() {
+        let mut app = build_archive_app(
+            "x 2026-05-03 2026-04-03 deck +work\n\
+             x 2026-05-02 2026-04-02 groceries +home\n\
+             x 2026-05-01 2026-04-01 rubric +work\n",
+        );
+        assert_eq!(app.visible_indices().len(), 3);
+
+        app.set_project_filter(Some("work".into()));
+        assert_eq!(
+            app.visible_indices().len(),
+            2,
+            "+work must narrow the archive"
+        );
+        // Absolute indices, done-date desc: rubric (05-01) sorts after deck
+        // (05-03), so the order is [0, 2].
+        assert_eq!(app.visible_indices(), &[0, 2]);
+        // Every index must still resolve into `archive().tasks()`.
+        for &i in app.visible_indices() {
+            let task = app
+                .archive()
+                .tasks()
+                .get(i)
+                .expect("absolute archive index");
+            assert!(task.projects.iter().any(|p| p == "work"));
+        }
+        assert!(app.cur_abs().is_some());
+    }
+
+    #[test]
+    fn archive_ignores_the_my_day_view_filter() {
+        // My Day narrows the live list; the archive has no `myday:` concept,
+        // so the toggle must not blank it out.
+        let mut app = build_archive_app(
+            "x 2026-05-03 2026-04-03 deck myday:2026-05-06\n\
+             x 2026-05-02 2026-04-02 groceries myday:2026-04-01\n",
+        );
+        app.toggle_my_day_filter();
+        assert!(app.filter().my_day);
+        assert_eq!(app.visible_indices().len(), 2);
+    }
+
+    #[test]
+    fn archive_search_matches_subsequence() {
+        let mut app = build_archive_app(
+            "x 2026-05-03 2026-04-03 Call dentist\n\
+             x 2026-05-02 2026-04-02 buy milk\n",
+        );
+        app.set_search("cade".into());
+        assert_eq!(app.visible_indices().len(), 1);
+        assert_eq!(
+            app.archive().tasks()[app.cur_abs().expect("one row")].raw,
+            "x 2026-05-03 2026-04-03 Call dentist"
+        );
+    }
+
+    #[test]
+    fn archive_search_due_term_matches_by_due_field() {
+        let mut app = build_archive_app(
+            "x 2026-05-03 2026-04-03 in range due:2026-05-10\n\
+             x 2026-05-02 2026-04-02 out of range due:2026-05-20\n",
+        );
+        // today is 2026-05-06 in tests, so due:+1w covers 2026-05-10.
+        app.set_search("due:+1w".into());
+        assert_eq!(app.visible_indices().len(), 1);
+        assert_eq!(
+            app.archive().tasks()[app.visible_indices()[0]]
+                .due
+                .as_deref(),
+            Some("2026-05-10")
+        );
     }
 
     #[test]

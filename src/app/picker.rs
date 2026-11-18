@@ -1,20 +1,20 @@
 use super::App;
-use super::types::Mode;
-use crate::core::filter::unique_values;
+use super::types::{Mode, View};
+use crate::core::filter::{unique_values, unique_values_any};
 
 impl App {
     /// Enter project-picker mode. Seeds the filter from the cursor task's
     /// first project (falling back to the current filter, then alphabetical
     /// first). Inside the picker, j/k cycle through projects.
     pub fn enter_pick_project(&mut self) {
-        let all = unique_values(self.store.tasks(), |t| &t.projects);
+        let all = self.picker_values(|t| &t.projects);
         if all.is_empty() {
             self.flash("no projects");
             return;
         }
         let seed = self
             .cur_abs()
-            .and_then(|i| self.store.tasks()[i].projects.first().cloned())
+            .and_then(|i| self.filter_source().get(i)?.projects.first().cloned())
             .filter(|p| all.contains(p))
             .or_else(|| self.filter.project.clone())
             .filter(|p| all.contains(p))
@@ -27,14 +27,14 @@ impl App {
     }
 
     pub fn enter_pick_context(&mut self) {
-        let all = unique_values(self.store.tasks(), |t| &t.contexts);
+        let all = self.picker_values(|t| &t.contexts);
         if all.is_empty() {
             self.flash("no contexts");
             return;
         }
         let seed = self
             .cur_abs()
-            .and_then(|i| self.store.tasks()[i].contexts.first().cloned())
+            .and_then(|i| self.filter_source().get(i)?.contexts.first().cloned())
             .filter(|c| all.contains(c))
             .or_else(|| self.filter.context.clone())
             .filter(|c| all.contains(c))
@@ -44,6 +44,18 @@ impl App {
         self.mode = Mode::PickContext;
         self.recompute_visible();
         self.flash_pick_context();
+    }
+
+    /// Project/context choices for the active view, in sidebar order.
+    ///
+    /// The archive is entirely done tasks, so it needs the done-inclusive
+    /// tally; the list keeps skipping done rows so the picker's cycle order
+    /// matches the counts the sidebar renders next to it.
+    fn picker_values(&self, pick: impl Fn(&crate::todo::Task) -> &Vec<String>) -> Vec<String> {
+        match self.view {
+            View::Archive => unique_values_any(self.filter_source(), pick),
+            _ => unique_values(self.filter_source(), pick),
+        }
     }
 
     pub fn begin_rename_context(&mut self) {
@@ -118,7 +130,7 @@ impl App {
     pub fn pick_step(&mut self, forward: bool) {
         match self.mode {
             Mode::PickProject => {
-                let all = unique_values(self.store.tasks(), |t| &t.projects);
+                let all = self.picker_values(|t| &t.projects);
                 if all.is_empty() {
                     return;
                 }
@@ -128,7 +140,7 @@ impl App {
                 self.flash_pick_project();
             }
             Mode::PickContext => {
-                let all = unique_values(self.store.tasks(), |t| &t.contexts);
+                let all = self.picker_values(|t| &t.contexts);
                 if all.is_empty() {
                     return;
                 }
@@ -157,7 +169,7 @@ impl App {
     }
 
     fn flash_pick_project(&mut self) {
-        let all = unique_values(self.store.tasks(), |t| &t.projects);
+        let all = self.picker_values(|t| &t.projects);
         if let Some(cur) = self.filter.project.clone() {
             let pos = position_of(&all, &cur);
             self.flash(format!("+{}  ({}/{})", cur, pos + 1, all.len()));
@@ -165,7 +177,7 @@ impl App {
     }
 
     fn flash_pick_context(&mut self) {
-        let all = unique_values(self.store.tasks(), |t| &t.contexts);
+        let all = self.picker_values(|t| &t.contexts);
         if let Some(cur) = self.filter.context.clone() {
             let pos = position_of(&all, &cur);
             self.flash(format!("@{}  ({}/{})", cur, pos + 1, all.len()));
@@ -338,6 +350,37 @@ mod tests {
         assert_eq!(app.filter().search, "dup");
         app.pick_step(false); // back-wrap to "c"
         assert_eq!(app.flash_active(), Some("c  (3/3)"));
+    }
+
+    #[test]
+    fn picker_in_archive_lists_projects_from_done_txt() {
+        // Regression: `unique_values` skips `t.done`, and `done.txt` is all
+        // done, so the picker used to flash "no projects" in Archive view.
+        let mut app = build_app("live +home\n");
+        let path = app.archive().path().to_path_buf();
+        app.store.archive = crate::app::Archive::for_test(
+            crate::todo::parse_file(
+                "x 2026-05-03 2026-04-03 deck +work\n\
+                 x 2026-05-02 2026-04-02 taxes +finance\n\
+                 x 2026-05-01 2026-04-01 rubric +work\n",
+            ),
+            String::new(),
+            path,
+        );
+        app.set_view(View::Archive);
+
+        app.enter_pick_project();
+        assert_eq!(app.mode, Mode::PickProject);
+        // Cursor sits on the newest row (`deck`), so its first project seeds.
+        assert_eq!(app.filter.project.as_deref(), Some("work"));
+
+        // work(2) → finance(1), whichever direction.
+        app.pick_step(true);
+        assert_eq!(app.filter.project.as_deref(), Some("finance"));
+        app.pick_step(false);
+        assert_eq!(app.filter.project.as_deref(), Some("work"));
+        // The flash reports the position in the archive's own list.
+        assert_eq!(app.flash_active(), Some("+work  (1/2)"));
     }
 
     #[test]
