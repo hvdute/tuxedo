@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, Filter, ordered_unique};
+use crate::app::{App, Filter, View, ordered_unique, ordered_unique_any};
 use crate::core::filter;
 use crate::theme::Theme;
 
@@ -12,18 +12,34 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     super::fill_bg(frame, area, Style::default().bg(theme.panel));
 
-    let projects = ordered_unique(app.tasks(), |t| &t.projects);
-    let mut contexts = ordered_unique(app.tasks(), |t| &t.contexts);
+    // Count from the view's own source: `+project` / `@context` rows over
+    // `done.txt` must list what the archive actually holds. The archive is
+    // all-done, so it needs the done-inclusive tally.
+    let source = app.filter_source();
+    let archive = app.view() == View::Archive;
+    let projects = if archive {
+        ordered_unique_any(source, |t| &t.projects)
+    } else {
+        ordered_unique(source, |t| &t.projects)
+    };
+    let mut contexts = if archive {
+        ordered_unique_any(source, |t| &t.contexts)
+    } else {
+        ordered_unique(source, |t| &t.contexts)
+    };
     // My Day membership is a `myday:` value, not a `@today` tag, so a
     // hand-edited line can be on today's list without the context. Inject the
     // row anyway: the sidebar is where "which view am I in" is answered, and a
-    // selected row is only meaningful if it's visible.
-    let my_day_count = app
-        .tasks()
-        .iter()
-        .filter(|t| !t.done && t.myday.as_deref() == Some(app.today()))
-        .count();
-    ensure_today_row(&mut contexts, app.filter.my_day, my_day_count);
+    // selected row is only meaningful if it's visible. The archive ignores
+    // My Day entirely, so it gets no row.
+    if !archive {
+        let my_day_count = app
+            .tasks()
+            .iter()
+            .filter(|t| !t.done && t.myday.as_deref() == Some(app.today()))
+            .count();
+        ensure_today_row(&mut contexts, app.filter.my_day, my_day_count);
+    }
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(line_pad(
@@ -90,10 +106,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             // counts by date range instead of its own literal text.
             let needle = filter::resolve_needle(&f.query, today);
             let count = app
-                .tasks()
+                .filter_source()
                 .iter()
                 .filter(|t| {
-                    !t.done && filter::passes_user_filter(t, &default_filter, Some(&needle))
+                    (archive || !t.done)
+                        && filter::passes_user_filter(t, &default_filter, Some(&needle))
                 })
                 .count();
             lines.push(filter_row(theme, "", &f.name, count, active, theme.accent));

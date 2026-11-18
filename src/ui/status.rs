@@ -34,7 +34,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::Welcome => "WELCOME".into(),
     };
     if matches!(app.view, View::Archive) {
-        mode_label = "ARCHIVE".into();
+        // Only a plain Normal mode gets replaced by the view name. Otherwise
+        // the mode is the more useful signal: typing `/` must keep showing
+        // SEARCH, so the view is suffixed instead of hiding it.
+        mode_label = if app.mode == Mode::Normal {
+            "ARCHIVE".into()
+        } else {
+            format!("{mode_label} · ARCHIVE").into()
+        };
     }
     if let Some(f) = app.flash_active() {
         mode_label = format!("{mode_label} · {f}").into();
@@ -64,7 +71,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let mut right_parts = Vec::new();
     if matches!(app.view, View::Archive) {
-        right_parts.push(format!("{} archived", app.archive().len()));
+        let visible = app.visible_indices().len();
+        let total = app.archive().len();
+        // Show the narrowing only while it narrows: an unfiltered archive
+        // keeps the plain "{n} archived" wording.
+        if visible == total {
+            right_parts.push(format!("{total} archived"));
+        } else {
+            right_parts.push(format!("{visible}/{total} archived"));
+        }
     } else {
         right_parts.push(format!("{} open", app.visible_indices().len()));
     }

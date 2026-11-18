@@ -58,7 +58,7 @@ const VIEW: Section = (
         ("S", "cycle sort"),
         ("v", "visual / multi-select"),
         ("l", "list view"),
-        ("a", "archive view"),
+        ("a", "archive view · filter"),
         ("A", "archive completed"),
         ("H", "show done in list"),
         ("F", "show future in list"),

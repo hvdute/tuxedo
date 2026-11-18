@@ -293,6 +293,51 @@ fn archive_view() {
 }
 
 #[test]
+fn archive_filtered() {
+    // The archive honours the shared filter: the header count narrows, the
+    // chip reports the filter, and the status bar shows visible/total.
+    //
+    // Seeded done.txt is loaded by polling the archive loader, so the row set
+    // is deterministic — `archive_view` above deliberately keeps an empty
+    // archive rather than racing the background load.
+    let dir = PathBuf::from("/tmp/tuxedo-snapshot-archive");
+    std::fs::create_dir_all(&dir).expect("create fixture dir");
+    let done_body = "x 2026-05-05 2026-05-01 Submit expense report +work @laptop\n\
+                     x 2026-05-04 2026-04-28 Renew domain registration +work @laptop\n\
+                     x 2026-05-03 2026-04-30 Book flights for July trip +travel @home\n";
+    std::fs::write(dir.join("done.txt"), done_body).expect("seed done.txt");
+    std::fs::write(FIXTURE_PATH, sample::TODO_RAW).expect("seed fixture file");
+    let mut app = App::new_with_done(
+        PathBuf::from(FIXTURE_PATH),
+        dir.join("done.txt"),
+        sample::TODO_RAW.to_string(),
+        "2026-05-06".to_string(),
+        Config::default(),
+    );
+    app.config_path = Some(PathBuf::from(FIXTURE_CONFIG_PATH));
+    app.prefs.density = Density::Compact;
+    app.set_view(View::Archive);
+    app.set_project_filter(Some("work".to_string()));
+
+    // Drain the startup loader so the filtered rows render. The filter is
+    // applied on every recompute, including the one `poll_archive` triggers.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.archive().is_empty() && std::time::Instant::now() < deadline {
+        let _ = app.poll_archive();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(app.archive().len(), 3, "archive failed to load in time");
+    assert_eq!(
+        app.visible_indices().len(),
+        2,
+        "+work must narrow the archive"
+    );
+
+    snapshot_app("archive_filtered", &app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn help_overlay() {
     let mut app = make_app();
     app.mode = Mode::Help;
