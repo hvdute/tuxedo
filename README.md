@@ -210,6 +210,12 @@ removes them from the working file (atomically: `done.txt` is written
 before the originals are dropped). `a` toggles the archive view so you
 can browse, un-archive, or permanently delete past tasks.
 
+The archive honours the active filter, so `/`, `fp`, `fc`, `ff` and `fs`
+narrow `done.txt` the same way they narrow the list — the filter is shared
+between the two views, not duplicated. Rows stay in completion-date order;
+`S` reports that instead of cycling, and the status bar shows
+`{visible}/{total} archived` while a filter is narrowing the view.
+
 ## Command-line interface
 
 When the first argument is a recognized subcommand, tuxedo runs a one-shot
@@ -434,14 +440,13 @@ The modal keys below apply in Normal mode:
 | `fc` | filter by context (`j` / `k` cycles, `Esc` clears) |
 | `ff` | pick a saved search (`j` / `k` cycles, `Enter` keeps, `Esc` reverts) |
 | `fs` | save the active `/`-search as a named filter |
-| `S` | cycle sort: priority → due → created → file order |
+| `S` | cycle sort: priority → due → created → file order (list only — the archive stays completion-date desc) |
 | `v` | enter visual / multi-select; `space` toggles a row |
 | `x` / `dd` (in visual) | bulk-complete / bulk-delete the selection |
 | `yy` / `yb` (in visual) | copy selected lines / bodies |
 | `l` | list (default) view |
 | `a` | toggle archive view |
-| `A` | archive completed tasks → `done.txt` |
-| `H` | toggle showing done tasks in the main list |
+| `A` | archive completed tasks → `done.txt` || `H` | toggle showing done tasks in the main list |
 | `m` | add / remove the current task from **My Day** |
 | `M` | show only My Day |
 | `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
@@ -450,6 +455,11 @@ The modal keys below apply in Normal mode:
 While a `+project` or `@context` filter is active, `n` seeds the add prompt
 with the matching tags so a task added under a filter stays in view —
 backspace to drop them. A `/`-search filter seeds nothing.
+
+The archive view (`a`) reads the same filter: `/`, `fp`, `fc`, `ff` and `fs`
+narrow `done.txt` too, and `Esc` unwinds them in the same order before
+leaving the view. Everything else stays read-only there — `x` un-archives and
+`dd` deletes from `done.txt`.
 
 ### My Day
 
