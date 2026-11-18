@@ -14,6 +14,15 @@ Local development build (not published). Everything below is in `main`.
   `@context` / `+project` to every selected task (add-if-missing, never
   removes) as a single undoable step. Tasks that already carry the tag are
   counted in the flash, e.g. `@home ×3 (1 already tagged)`.
+- **The archive view honours the active filter.** `/`, `fp`, `fc`, `ff` and
+  `fs` now narrow `done.txt` the same way they narrow the list instead of
+  flashing "read-only in archive", and `Esc` unwinds them before leaving the
+  view. One filter is shared between the views, so switching with `a` / `l`
+  keeps it. Rows stay in completion-date order (`S` reports that instead of
+  cycling) and the status bar shows `{visible}/{total} archived` while a
+  filter is narrowing the view. The filter sidebar counts and the `fp` / `fc`
+  pickers read `done.txt` in archive view, and the archive no longer claims a
+  `MY DAY` chip or eats an `Esc` clearing a My Day filter it ignores.
 - **My Day.** `m` toggles the current task in or out of today's list by
   stamping `@today` and `myday:YYYY-MM-DD`; `M` filters the list to the tasks
   stamped for today. Membership is the `myday:` value, so a task carried over

@@ -1,0 +1,36 @@
+---
+source: tests/snapshots.rs
+expression: buffer_to_text(&buf)
+---
+ FILTERS                   ▶▮◀ done.txt  •  2 tasks  •  sort:compl DETAIL                           
+                                                                                                    
+ PROJECTS                  2026-05-05  1 completed                 priority                         
+ ▸ +work             2      1 ✓     Submit expense report +work @l created   2026-05-01             
+   +travel           1     2026-05-04  1 completed                 projects  +work                  
+                            2 ✓     Renew domain registration +wor contexts  @laptop                
+ CONTEXTS                                                          done      2026-05-05             
+   @laptop           2                                                                              
+   @home             1                                             RAW                              
+                                                                                                    
+                                                                   x 2026-05-05 2026-05-01 Submit   
+                                                                   expense report +work @laptop     
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ ARCHIVE   j/k · n new · r reschedule · x done · / searc2/3 archived · 2026-05-06 · tuxedo 2026.8.1

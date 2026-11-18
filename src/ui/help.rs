@@ -61,7 +61,7 @@ const VIEW: Section = (
         // overlay is height-bound and already clips its FORMAT tail).
         ("v", "multi-select, c/+ tags"),
         ("l", "list view"),
-        ("a", "archive view"),
+        ("a", "archive view · filter"),
         ("A", "archive completed"),
         ("H", "show done in list"),
         ("F", "show future in list"),

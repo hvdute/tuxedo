@@ -4,15 +4,19 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::Filter;
+use crate::app::{Filter, View};
 use crate::theme::Theme;
 
 /// Build the human-readable filter chip shown in the header. Project,
 /// context, and search combine as AND'd filters, so every active one must
 /// appear in the label. `None` when no filter is active.
-pub fn filter_label(filter: &Filter) -> Option<String> {
+///
+/// `view` affects only the My Day part: the archive ignores My Day
+/// membership, so claiming `MY DAY` there would describe a filter that is not
+/// narrowing anything.
+pub fn filter_label(filter: &Filter, view: View) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if filter.my_day {
+    if filter.my_day && view != View::Archive {
         parts.push("MY DAY".to_string());
     }
     if let Some(p) = &filter.project {
@@ -99,21 +103,42 @@ mod tests {
         let mut f = filter(Some("work"), None, "");
         f.my_day = true;
         // My Day is a view mode, so it reads first, before the tag filters.
-        assert_eq!(filter_label(&f).as_deref(), Some("MY DAY +work"));
+        assert_eq!(
+            filter_label(&f, View::List).as_deref(),
+            Some("MY DAY +work")
+        );
         let mut view_only = filter(None, None, "");
         view_only.my_day = true;
-        assert_eq!(filter_label(&view_only).as_deref(), Some("MY DAY"));
+        assert_eq!(
+            filter_label(&view_only, View::List).as_deref(),
+            Some("MY DAY")
+        );
+    }
+
+    #[test]
+    fn archive_omits_the_my_day_part() {
+        // The archive ignores My Day membership, so the chip must not claim
+        // it — but the tag and search parts still describe a real filter.
+        let mut f = filter(Some("work"), None, "deck");
+        f.my_day = true;
+        assert_eq!(
+            filter_label(&f, View::Archive).as_deref(),
+            Some("+work /deck")
+        );
+        let mut view_only = filter(None, None, "");
+        view_only.my_day = true;
+        assert_eq!(filter_label(&view_only, View::Archive), None);
     }
 
     #[test]
     fn no_active_filter_has_no_label() {
-        assert_eq!(filter_label(&filter(None, None, "")), None);
+        assert_eq!(filter_label(&filter(None, None, ""), View::List), None);
     }
 
     #[test]
     fn single_project_shows_just_the_project() {
         assert_eq!(
-            filter_label(&filter(Some("shop"), None, "")),
+            filter_label(&filter(Some("shop"), None, ""), View::List),
             Some("+shop".to_string())
         );
     }
@@ -121,7 +146,7 @@ mod tests {
     #[test]
     fn single_context_shows_just_the_context() {
         assert_eq!(
-            filter_label(&filter(None, Some("home"), "")),
+            filter_label(&filter(None, Some("home"), ""), View::List),
             Some("@home".to_string())
         );
     }
@@ -129,7 +154,7 @@ mod tests {
     #[test]
     fn project_and_context_together_show_both() {
         assert_eq!(
-            filter_label(&filter(Some("shop"), Some("home"), "")),
+            filter_label(&filter(Some("shop"), Some("home"), ""), View::List),
             Some("+shop @home".to_string())
         );
     }
@@ -137,7 +162,7 @@ mod tests {
     #[test]
     fn project_context_and_search_all_show_together() {
         assert_eq!(
-            filter_label(&filter(Some("shop"), Some("home"), "milk")),
+            filter_label(&filter(Some("shop"), Some("home"), "milk"), View::List),
             Some("+shop @home /milk".to_string())
         );
     }

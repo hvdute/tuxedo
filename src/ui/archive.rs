@@ -18,6 +18,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
+    let filter_label = header::filter_label(&app.filter, View::Archive);
     header::render(
         frame,
         header_area,
@@ -25,9 +26,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         header::HeaderProps {
             title: Some("done.txt"),
             // file: "completed",
-            count: app.archive().len(),
+            count: app.visible_indices().len(),
             sort: "completion-date",
-            filter: None,
+            filter: filter_label.as_deref(),
         },
     );
 
@@ -37,8 +38,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let cursor_active = app.mode != Mode::Help && app.mode != Mode::Settings;
 
     if visible.is_empty() {
+        // Distinguish "nothing has ever been completed" from "the active
+        // filter hides every archived row" — the fixes are different.
+        let msg = if app.filter().has_any() {
+            "   no archived tasks match"
+        } else {
+            "   no completed tasks yet"
+        };
         let para = Paragraph::new(vec![Line::from(Span::styled(
-            "   no completed tasks yet".to_string(),
+            msg.to_string(),
             Style::default().fg(theme.dim),
         ))])
         .style(Style::default().bg(theme.bg).fg(theme.fg));

@@ -1139,20 +1139,20 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::MoveTaskUp
             | Action::ToggleVisual
             | Action::ToggleSelected
-            | Action::BeginSearch
             | Action::BeginPromptProject
             | Action::BeginPromptContext
-            | Action::PickProject
-            | Action::PickContext
-            | Action::PickSavedFilter
-            | Action::SaveCurrentFilter
-            | Action::CycleSort
             | Action::ToggleShowDone
             | Action::ToggleShowFuture
             | Action::ToggleMyDay
             | Action::ToggleMyDayFilter
             | Action::Undo => {
                 app.flash("read-only in archive");
+                return;
+            }
+            // The archive keeps its completion-date order, so `S` has nothing
+            // to cycle to — say so instead of the generic read-only hint.
+            Action::CycleSort => {
+                app.flash("archive sorts by completion date");
                 return;
             }
             _ => {}
@@ -1360,9 +1360,12 @@ fn apply_action(app: &mut App, action: Action) {
             } else if has_search {
                 app.draft_clear();
                 app.clear_search();
-            } else if app.filter().my_day {
+            } else if app.filter().my_day && app.view() != View::Archive {
                 // My Day is a view filter like the others, so Esc unwinds it
-                // before touching selection or the view itself.
+                // before touching selection or the view itself. The archive
+                // ignores My Day membership, so that step is skipped there —
+                // otherwise Esc would consume a press clearing a filter that
+                // never hid any archive row.
                 app.toggle_my_day_filter();
             } else if !app.selection.is_empty() {
                 app.selection.clear();
@@ -1851,6 +1854,65 @@ mod tests {
             "both ticked rows carry @home and the unticked one is untouched"
         );
         assert_eq!(app.flash_active(), Some("@home ×2"));
+
+        // One undo reverts the whole batch, both rows at once.
+        press(&mut app, key('u'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            task_lines(&app),
+            ["a", "b", "c"],
+            "one `u` undoes both rows"
+        );
+    }
+
+    #[test]
+    fn archive_gate_keeps_tag_prompts_read_only() {
+        let mut app = build_app_with_archive(
+            "live +home\n",
+            Some("x 2026-05-02 2026-04-02 archived +work\n"),
+        );
+        app.set_view(View::Archive);
+        for action in [Action::BeginPromptContext, Action::BeginPromptProject] {
+            apply_action(&mut app, action);
+            assert_eq!(app.flash_active(), Some("read-only in archive"));
+            assert!(
+                app.pending_bulk_tag.is_none(),
+                "the archive gate must not arm a bulk tag prompt"
+            );
+            assert_eq!(app.mode, Mode::Normal, "the gate keeps the prompt shut");
+        }
+    }
+
+    #[test]
+    fn archive_gate_blocks_visual_bulk_with_a_live_selection() {
+        let mut app = build_app_with_archive(
+            "a +work\nb +work\n",
+            Some("x 2026-05-02 2026-04-02 archived +work\n"),
+        );
+        // Tick both live rows in Visual mode, then switch views: the archive
+        // has no visual mode, so neither the mode nor the selection may drive
+        // anything there.
+        app.mode = Mode::Visual;
+        app.selection.toggle(0);
+        app.selection.toggle(1);
+        app.set_view(View::Archive);
+
+        for action in [Action::ToggleVisual, Action::ToggleSelected] {
+            apply_action(&mut app, action);
+            assert_eq!(app.flash_active(), Some("read-only in archive"));
+        }
+        assert_eq!(app.mode, Mode::Visual, "the gate does not exit Visual mode");
+        assert_eq!(app.selection.len(), 2, "the live selection is untouched");
+
+        // `x` in the archive unarchives the cursor row; it must not
+        // bulk-complete the two rows still flagged in the live selection.
+        apply_action(&mut app, Action::ToggleComplete);
+        assert_eq!(app.archive().len(), 0);
+        assert_eq!(
+            app.tasks().iter().filter(|t| !t.done).count(),
+            3,
+            "the unarchived row rejoins open; the selected live rows stay open"
+        );
     }
 
     #[test]
@@ -2242,6 +2304,169 @@ mod tests {
         apply_action(&mut app, Action::MoveTaskDown);
         assert_eq!(app.flash_active(), Some("read-only in archive"));
         assert!(app.archive().tasks()[0].done);
+    }
+
+    #[test]
+    fn archive_allows_filter_actions() {
+        // Search and the pickers narrow the archive like any other view, so
+        // they must not hit the read-only gate.
+        let mut app = build_app_with_archive(
+            "a\n",
+            Some(
+                "x 2026-05-02 2026-04-02 deck +work @laptop\n\
+                 x 2026-05-01 2026-04-01 taxes +home @bank\n",
+            ),
+        );
+        app.set_view(View::Archive);
+
+        apply_action(&mut app, Action::BeginSearch);
+        assert_eq!(app.mode, Mode::Search);
+        assert_eq!(app.flash_active(), None, "search must not flash read-only");
+        app.mode = Mode::Normal;
+
+        apply_action(&mut app, Action::PickProject);
+        assert_eq!(app.mode, Mode::PickProject);
+        // Seeded from the cursor row's first project. Sidebar order is count
+        // desc then name asc, so [home(1), work(1)] puts work second.
+        assert_eq!(app.filter().project.as_deref(), Some("work"));
+        assert_eq!(app.flash_active(), Some("+work  (2/2)"));
+        app.pick_cancel();
+
+        apply_action(&mut app, Action::PickContext);
+        assert_eq!(app.mode, Mode::PickContext);
+        assert_eq!(app.flash_active(), Some("@laptop  (2/2)"));
+        app.pick_cancel();
+
+        apply_action(&mut app, Action::PickSavedFilter);
+        assert_eq!(app.flash_active(), Some("no saved filters"));
+
+        apply_action(&mut app, Action::SaveCurrentFilter);
+        assert_eq!(app.flash_active(), Some("no active search to save"));
+    }
+
+    #[test]
+    fn archive_cycle_sort_flashes_completion_date_message() {
+        let mut app = build_app_with_archive("a\n", Some("x 2026-05-02 2026-04-02 done\n"));
+        app.set_view(View::Archive);
+        let before = app.prefs.sort;
+        apply_action(&mut app, Action::CycleSort);
+        assert_eq!(app.flash_active(), Some("archive sorts by completion date"));
+        assert_eq!(app.prefs.sort, before, "the archive sort must not change");
+    }
+
+    #[test]
+    fn filtered_archive_cur_abs_targets_the_right_row() {
+        // Under a filter the cursor row is no longer archive index `cursor`;
+        // `cur_abs()` must still hand the actions the real archive index.
+        let mut app = build_app_with_archive(
+            "a\n",
+            Some(
+                "x 2026-05-03 2026-04-03 deck +work\n\
+                 x 2026-05-02 2026-04-02 groceries +home\n\
+                 x 2026-05-01 2026-04-01 rubric +work\n",
+            ),
+        );
+        app.set_view(View::Archive);
+        app.set_project_filter(Some("work".into()));
+        // Done-date desc: deck (index 0) then rubric (index 2).
+        assert_eq!(app.visible_indices(), &[0, 2]);
+
+        // `x` on the second visible row must unarchive "rubric", not
+        // "groceries" (which index 2 does not point at, but cursor 2 would).
+        app.cursor = 1;
+        assert_eq!(app.cur_abs(), Some(2));
+        apply_action(&mut app, Action::ToggleComplete);
+        assert_eq!(app.archive().len(), 2);
+        assert!(
+            app.archive()
+                .tasks()
+                .iter()
+                .all(|t| !t.raw.contains("rubric")),
+            "unarchive must remove the row under the cursor"
+        );
+        assert!(
+            app.tasks().iter().any(|t| t.raw.contains("rubric")),
+            "unarchived row rejoins the live list"
+        );
+    }
+
+    #[test]
+    fn filtered_archive_dd_deletes_the_right_row() {
+        let mut app = build_app_with_archive(
+            "a\n",
+            Some(
+                "x 2026-05-03 2026-04-03 deck +work\n\
+                 x 2026-05-02 2026-04-02 groceries +home\n\
+                 x 2026-05-01 2026-04-01 rubric +work\n",
+            ),
+        );
+        app.set_view(View::Archive);
+        app.set_project_filter(Some("work".into()));
+        app.cursor = 0;
+        apply_action(&mut app, Action::Delete);
+        assert_eq!(app.archive().len(), 2);
+        assert!(
+            app.archive()
+                .tasks()
+                .iter()
+                .all(|t| !t.raw.contains("deck")),
+            "dd must delete the visible row, not archive index 0 blindly"
+        );
+        assert!(
+            app.archive()
+                .tasks()
+                .iter()
+                .any(|t| t.raw.contains("groceries"))
+        );
+        assert!(
+            app.archive()
+                .tasks()
+                .iter()
+                .any(|t| t.raw.contains("rubric"))
+        );
+    }
+
+    #[test]
+    fn esc_unwinds_a_filtered_archive_back_to_the_list() {
+        let mut app = build_app_with_archive(
+            "live +home\n",
+            Some(
+                "x 2026-05-03 2026-04-03 deck +work @laptop\n\
+                 x 2026-05-02 2026-04-02 groceries +home\n",
+            ),
+        );
+        app.set_view(View::Archive);
+        app.set_project_filter(Some("work".into()));
+        app.set_context_filter(Some("laptop".into()));
+        app.set_search("dec".into());
+
+        // project/context → search → back to List.
+        apply_action(&mut app, Action::EscapeStack);
+        assert!(app.filter().project.is_none());
+        assert!(app.filter().context.is_none());
+        assert_eq!(app.filter().search, "dec");
+        assert_eq!(app.view(), View::Archive, "still unwinding filters");
+
+        apply_action(&mut app, Action::EscapeStack);
+        assert!(app.filter().search.is_empty());
+        assert_eq!(app.view(), View::Archive, "search cleared, view remains");
+
+        apply_action(&mut app, Action::EscapeStack);
+        assert_eq!(app.view(), View::List, "last Esc leaves the archive");
+    }
+
+    #[test]
+    fn esc_in_archive_does_not_stop_on_the_my_day_step() {
+        // My Day never hides archive rows, so unwinding it there would eat a
+        // keypress for no visible effect.
+        let mut app = build_app_with_archive("a\n", Some("x 2026-05-02 2026-04-02 done\n"));
+        app.set_view(View::Archive);
+        app.toggle_my_day_filter();
+        assert!(app.filter().my_day);
+
+        apply_action(&mut app, Action::EscapeStack);
+        assert!(app.filter().my_day, "archive skips the my day step");
+        assert_eq!(app.view(), View::List, "Esc goes straight to the list");
     }
 
     #[test]

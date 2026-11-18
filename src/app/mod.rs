@@ -32,7 +32,7 @@ pub(crate) mod test_support;
 
 pub use crate::core::Archive;
 pub use crate::core::History;
-pub use crate::core::filter::{ListDueBucket, ordered_unique};
+pub use crate::core::filter::{ListDueBucket, ordered_unique, ordered_unique_any};
 pub use autocomplete::{ActiveToken, AutocompleteTarget, TokenKind, active_token};
 pub use chord::Chord;
 pub use draft::{DialogInputMode, DraftCursor, DraftState};
@@ -445,6 +445,17 @@ impl App {
     /// Read-only view of the archived (`done.txt`) tasks.
     pub fn archive(&self) -> &Archive {
         self.store.archive()
+    }
+
+    /// Task slice the active view filters over: `done.txt` in Archive view,
+    /// the live list otherwise. Pickers, the sidebar, and anything else that
+    /// derives counts/choices from "the current source" should read this so
+    /// they follow the view instead of silently staying on the list.
+    pub fn filter_source(&self) -> &[Task] {
+        match self.view {
+            View::Archive => self.store.archive().tasks(),
+            _ => self.store.tasks(),
+        }
     }
 
     /// The cached "today" (ISO `YYYY-MM-DD`) the store resolves dates against.

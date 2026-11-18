@@ -261,16 +261,17 @@ pub fn ordered_unique<F>(tasks: &[Task], pick: F) -> Vec<(String, usize)>
 where
     F: Fn(&Task) -> &Vec<String>,
 {
-    use std::collections::BTreeMap;
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for t in tasks.iter().filter(|t| !t.done) {
-        for v in pick(t) {
-            *counts.entry(v.clone()).or_insert(0) += 1;
-        }
-    }
-    let mut out: Vec<(String, usize)> = counts.into_iter().collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    out
+    count_unique(tasks.iter().filter(|t| !t.done), &pick)
+}
+
+/// Like [`ordered_unique`], but counts every task including completed ones.
+/// The archive (`done.txt`) holds only done tasks, so the default
+/// done-skipping variant would return nothing over it.
+pub fn ordered_unique_any<F>(tasks: &[Task], pick: F) -> Vec<(String, usize)>
+where
+    F: Fn(&Task) -> &Vec<String>,
+{
+    count_unique(tasks.iter(), &pick)
 }
 
 pub fn unique_values<F>(tasks: &[Task], pick: F) -> Vec<String>
@@ -283,6 +284,33 @@ where
         .collect()
 }
 
+/// Like [`unique_values`], but does not skip completed tasks.
+pub fn unique_values_any<F>(tasks: &[Task], pick: F) -> Vec<String>
+where
+    F: Fn(&Task) -> &Vec<String>,
+{
+    ordered_unique_any(tasks, pick)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect()
+}
+
+fn count_unique<'a, F>(tasks: impl Iterator<Item = &'a Task>, pick: &F) -> Vec<(String, usize)>
+where
+    F: Fn(&Task) -> &Vec<String>,
+{
+    use std::collections::BTreeMap;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for t in tasks {
+        for v in pick(t) {
+            *counts.entry(v.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +321,22 @@ mod tests {
         let tasks = crate::todo::parse_file(raw);
         let projects = unique_values(&tasks, |t| &t.projects);
         assert_eq!(projects, vec!["health".to_string(), "work".to_string()]);
+    }
+
+    #[test]
+    fn unique_values_any_counts_done_tasks() {
+        let raw = "x 2026-05-01 2026-04-01 a +work\n2026-05-01 b +home\n";
+        let tasks = crate::todo::parse_file(raw);
+        // The default variant skips the completed row entirely.
+        assert_eq!(
+            unique_values(&tasks, |t| &t.projects),
+            vec!["home".to_string()]
+        );
+        // The `_any` variant keeps it, ordering by count desc then name asc.
+        assert_eq!(
+            unique_values_any(&tasks, |t| &t.projects),
+            vec!["home".to_string(), "work".to_string()]
+        );
     }
 
     fn resolved(needle: &str, today: &str) -> ResolvedNeedle {
