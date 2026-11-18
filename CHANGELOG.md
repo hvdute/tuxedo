@@ -10,6 +10,10 @@ Local development build (not published). Everything below is in `main`.
 
 ### Added
 
+- **Bulk add context / project.** In visual mode, `c` and `+` apply one
+  `@context` / `+project` to every selected task (add-if-missing, never
+  removes) as a single undoable step. Tasks that already carry the tag are
+  counted in the flash, e.g. `@home ×3 (1 already tagged)`.
 - **My Day.** `m` toggles the current task in or out of today's list by
   stamping `@today` and `myday:YYYY-MM-DD`; `M` filters the list to the tasks
   stamped for today. Membership is the `myday:` value, so a task carried over

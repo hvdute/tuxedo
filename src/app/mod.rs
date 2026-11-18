@@ -5,8 +5,8 @@ use std::str::FromStr;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use crate::config::Config;
-use crate::core::Store;
 use crate::core::outcome::{DrainReport, Reconcile};
+use crate::core::{Store, TagKind};
 use crate::note;
 use crate::serve::{self, ShareInfo};
 use crate::theme::{self, Theme};
@@ -104,6 +104,12 @@ pub struct App {
     pub(crate) filter: Filter,
     pub draft: DraftState,
     pub selection: Selection,
+    /// Set when `c` / `+` opens a tag prompt from Visual mode with a non-empty
+    /// selection: the prompt's submit then applies to the whole selection
+    /// instead of the task under the cursor. Cleared on submit, on the
+    /// prompt's Esc path, and on a reload-from-disk. `None` for single-task
+    /// prompts.
+    pub pending_bulk_tag: Option<TagKind>,
     flash_state: Flash,
     pub chord: Chord,
     pub file_path: PathBuf,
@@ -208,6 +214,7 @@ impl App {
             },
             draft: DraftState::default(),
             selection: Selection::default(),
+            pending_bulk_tag: None,
             flash_state: Flash::default(),
             chord: Chord::default(),
             file_path,
@@ -597,6 +604,7 @@ impl App {
     pub(crate) fn on_reload(&mut self) {
         self.selection.clear();
         self.selection.exit_edit();
+        self.pending_bulk_tag = None;
         self.recompute_visible();
         self.clamp_cursor();
         self.flash("file changed on disk — reloaded");

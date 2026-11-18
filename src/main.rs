@@ -15,6 +15,7 @@ use tuxedo::app::{AddOutcome, App, CalendarTarget, DialogInputMode, Mode, Overla
 use tuxedo::cli;
 use tuxedo::config::Config;
 use tuxedo::config_watcher;
+use tuxedo::core::TagKind;
 use tuxedo::keybinds::{KeyBindings, ResolvedKey};
 use tuxedo::theme;
 use tuxedo::ui::hyperlinks;
@@ -970,6 +971,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
             app.mode = Mode::Normal;
+            app.pending_bulk_tag = None;
             app.draft_clear();
         }
         KeyCode::Enter => {
@@ -977,13 +979,19 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
             let value = app.draft.text().to_string();
             app.draft_clear();
             app.mode = Mode::Normal;
-            match prev_mode {
-                Mode::PromptProject => app.add_project_to_current(&value),
-                Mode::PromptContext => app.toggle_context_on_current(&value),
-                Mode::PromptSaveFilter => app.save_current_filter_as(&value),
-                Mode::PromptRenameProject => app.rename_current_project_as(&value),
-                Mode::PromptRenameContext => app.rename_current_context_as(&value),
-                _ => {}
+            // A pending bulk target means the prompt was opened from Visual
+            // mode; `.take()` clears it so the next prompt is single-task.
+            match app.pending_bulk_tag.take() {
+                Some(TagKind::Project) => app.add_project_to_selected(&value),
+                Some(TagKind::Context) => app.add_context_to_selected(&value),
+                None => match prev_mode {
+                    Mode::PromptProject => app.add_project_to_current(&value),
+                    Mode::PromptContext => app.toggle_context_on_current(&value),
+                    Mode::PromptSaveFilter => app.save_current_filter_as(&value),
+                    Mode::PromptRenameProject => app.rename_current_project_as(&value),
+                    Mode::PromptRenameContext => app.rename_current_context_as(&value),
+                    _ => {}
+                },
             }
         }
         _ => {
@@ -1281,10 +1289,16 @@ fn apply_action(app: &mut App, action: Action) {
         }
         Action::CycleSort => app.cycle_sort(),
         Action::BeginPromptProject => {
+            // In Visual mode with rows ticked, the prompt targets the whole
+            // selection (bulk add); otherwise it stays single-task.
+            app.pending_bulk_tag =
+                (app.mode == Mode::Visual && !app.selection.is_empty()).then_some(TagKind::Project);
             app.mode = Mode::PromptProject;
             app.draft_clear();
         }
         Action::BeginPromptContext => {
+            app.pending_bulk_tag =
+                (app.mode == Mode::Visual && !app.selection.is_empty()).then_some(TagKind::Context);
             app.mode = Mode::PromptContext;
             app.draft_clear();
         }
@@ -1795,6 +1809,79 @@ mod tests {
         let mut app = build_app();
         // No leader → 'b' is not bound to anything else, so nothing fires.
         assert_eq!(resolve(&mut app, key('b')), None);
+    }
+
+    /// Route a keystroke the way `handle_key` does once the mode is known,
+    /// minus the external-change reconcile (which would also drain a stray
+    /// `/tmp/inbox.txt` in these unit tests).
+    fn press(app: &mut App, k: KeyEvent) {
+        match app.mode {
+            Mode::PromptProject | Mode::PromptContext => handle_prompt(app, k),
+            _ => handle_normal(app, k, &KeyBindings::default()),
+        }
+    }
+
+    #[test]
+    fn visual_bulk_add_context_key_sequence() {
+        let mut app = build_app_with_archive("a\nb\nc\n", None);
+        // v, space, j, space: tick the first two rows in Visual mode.
+        press(&mut app, key('v'));
+        press(&mut app, key(' '));
+        press(&mut app, key('j'));
+        press(&mut app, key(' '));
+        assert_eq!(app.mode, Mode::Visual);
+        assert_eq!(app.selection.len(), 2);
+
+        // c opens the context prompt armed for the whole selection.
+        press(&mut app, key('c'));
+        assert_eq!(app.mode, Mode::PromptContext);
+        assert!(app.pending_bulk_tag.is_some());
+
+        for c in "home".chars() {
+            press(&mut app, key(c));
+        }
+        press(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.pending_bulk_tag.is_none());
+        assert!(app.selection.is_empty());
+        assert_eq!(
+            task_lines(&app),
+            ["a @home", "b @home", "c"],
+            "both ticked rows carry @home and the unticked one is untouched"
+        );
+        assert_eq!(app.flash_active(), Some("@home ×2"));
+    }
+
+    #[test]
+    fn visual_bulk_prompt_esc_clears_pending_target() {
+        let mut app = build_app_with_archive("a\nb\n", None);
+        press(&mut app, key('v'));
+        press(&mut app, key(' '));
+        press(&mut app, key('+'));
+        assert!(app.pending_bulk_tag.is_some());
+        press(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.pending_bulk_tag.is_none());
+        // The selection survives the cancelled prompt.
+        assert_eq!(app.selection.len(), 1);
+
+        // A later single-task `+` must not inherit the bulk target.
+        press(&mut app, key('+'));
+        assert!(app.pending_bulk_tag.is_none());
+    }
+
+    #[test]
+    fn normal_mode_prompt_stays_single_task() {
+        let mut app = build_app_with_archive("(A) first @home\n(B) second\n", None);
+        press(&mut app, key('c'));
+        assert!(app.pending_bulk_tag.is_none());
+        for c in "home".chars() {
+            press(&mut app, key(c));
+        }
+        press(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        // Single-task `c` toggles: the @home already there is removed.
+        assert_eq!(task_lines(&app), ["(A) first", "(B) second"]);
     }
 
     #[test]

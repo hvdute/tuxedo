@@ -40,26 +40,38 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         mode_label = format!("{mode_label} · {f}").into();
     }
 
-    let hint = match app.mode {
+    let hint: std::borrow::Cow<'static, str> = match app.mode {
         Mode::Insert => match app.draft.input_mode() {
             DialogInputMode::Normal => {
-                "h/l navigate · w/b/e word · i/a insert · Enter save · Esc cancel"
+                "h/l navigate · w/b/e word · i/a insert · Enter save · Esc cancel".into()
             }
-            DialogInputMode::Insert => "Enter save · Esc normal",
+            DialogInputMode::Insert => "Enter save · Esc normal".into(),
         },
-        Mode::Visual => "space toggle · x complete · dd delete · Esc cancel",
-        Mode::Help => "? close help",
-        Mode::Settings => "Esc back",
-        Mode::PromptProject => "type +project name · Enter save · Esc cancel",
-        Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
-        Mode::PickProject => "j/k or ↑↓ cycle projects · r rename · Enter keep · Esc clear",
-        Mode::PickContext => "j/k or ↑↓ cycle contexts · r rename · Enter keep · Esc clear",
-        Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
-        Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",
-        Mode::CommandPalette => "type to filter · Enter run · Esc cancel",
-        Mode::Share => "scan the QR · any key dismisses",
-        Mode::Welcome => "c create ./todo.txt · s open sample · q quit",
-        _ => "j/k · n new · r reschedule · x done · / search · ? help · u undo · q quit",
+        Mode::Visual => "space toggle · x complete · dd delete · Esc cancel".into(),
+        Mode::Help => "? close help".into(),
+        Mode::Settings => "Esc back".into(),
+        // A pending bulk target means `c` / `+` was opened from Visual mode:
+        // the hint names the selection size so the scope is unambiguous.
+        Mode::PromptProject if app.pending_bulk_tag.is_some() => format!(
+            "add +project to {} tasks · Enter save · Esc cancel",
+            app.selection.len()
+        )
+        .into(),
+        Mode::PromptContext if app.pending_bulk_tag.is_some() => format!(
+            "add @context to {} tasks · Enter save · Esc cancel",
+            app.selection.len()
+        )
+        .into(),
+        Mode::PromptProject => "type +project name · Enter save · Esc cancel".into(),
+        Mode::PromptContext => "type @context name · Enter toggle · Esc cancel".into(),
+        Mode::PickProject => "j/k or ↑↓ cycle projects · r rename · Enter keep · Esc clear".into(),
+        Mode::PickContext => "j/k or ↑↓ cycle contexts · r rename · Enter keep · Esc clear".into(),
+        Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert".into(),
+        Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel".into(),
+        Mode::CommandPalette => "type to filter · Enter run · Esc cancel".into(),
+        Mode::Share => "scan the QR · any key dismisses".into(),
+        Mode::Welcome => "c create ./todo.txt · s open sample · q quit".into(),
+        _ => "j/k · n new · r reschedule · x done · / search · ? help · u undo · q quit".into(),
     };
 
     let mut right_parts = Vec::new();

@@ -20,10 +20,12 @@ pub(crate) mod test_support;
 
 pub use archive::Archive;
 pub use history::History;
+pub use mutations::TagKind;
 pub use outcome::{
     AddOutcome, ArchiveDeleteOutcome, ArchiveOutcome, BulkCompleteOutcome, BulkDeleteOutcome,
-    CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, MoveOutcome, PriorityOutcome,
-    Reconcile, RenameOutcome, StoreError, TagOutcome, UnarchiveOutcome, UndoOutcome,
+    BulkTagOutcome, CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, MoveOutcome,
+    PriorityOutcome, Reconcile, RenameOutcome, StoreError, TagOutcome, UnarchiveOutcome,
+    UndoOutcome,
 };
 
 /// The durable task store. Owns the live task list, the sibling `done.txt`

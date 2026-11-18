@@ -1,11 +1,39 @@
 use super::Store;
 use super::outcome::{
-    AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, CompleteOutcome, DeleteOutcome,
-    EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
+    AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, BulkTagOutcome, CompleteOutcome,
+    DeleteOutcome, EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
 };
 use crate::core::outcome::RenameOutcome;
 use crate::recurrence::{self, RecSpec};
 use crate::todo::{self, TagError};
+
+/// Which sigil a bulk tag add appends: `+project` or `@context`. Lives with
+/// the store mutations so the core and the TUI share one type instead of two
+/// near-identical enums. Public because `main.rs` is a separate binary crate
+/// and arms the pending bulk prompt directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKind {
+    Project,
+    Context,
+}
+
+impl TagKind {
+    /// The todo.txt sigil this kind writes.
+    pub fn sigil(self) -> char {
+        match self {
+            TagKind::Project => '+',
+            TagKind::Context => '@',
+        }
+    }
+
+    /// Lowercase word used in flash and hint strings.
+    pub fn label(self) -> &'static str {
+        match self {
+            TagKind::Project => "project",
+            TagKind::Context => "context",
+        }
+    }
+}
 
 impl Store {
     pub fn toggle_complete(&mut self, abs: usize) -> CompleteOutcome {
@@ -585,6 +613,74 @@ impl Store {
             Err(e) => BulkDeleteOutcome::Error(e),
         }
     }
+
+    /// Add `@name` to every task at `indices`. Upsert: a task that already
+    /// carries the context is counted as `unchanged` and left alone — this
+    /// never removes. One history entry covers the whole batch.
+    pub fn add_context_many(&mut self, indices: &[usize], name: &str) -> BulkTagOutcome {
+        self.add_tag_many(indices, name, TagKind::Context)
+    }
+
+    /// Add `+name` to every task at `indices`. Upsert, like
+    /// [`Store::add_context_many`].
+    pub fn add_project_many(&mut self, indices: &[usize], name: &str) -> BulkTagOutcome {
+        self.add_tag_many(indices, name, TagKind::Project)
+    }
+
+    fn add_tag_many(&mut self, indices: &[usize], name: &str, kind: TagKind) -> BulkTagOutcome {
+        // Validate once, before touching anything: a bad name must cost zero
+        // mutations (and zero history entries).
+        let name = name.trim();
+        if !todo::is_valid_tag_name(name) {
+            return BulkTagOutcome::InvalidName;
+        }
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return BulkTagOutcome::Aborted(other),
+        }
+        let mut indices: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| i < self.tasks.len())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        if indices.is_empty() {
+            return BulkTagOutcome::Nothing;
+        }
+
+        // Build every rewritten task before committing any of them, so a
+        // parse failure cannot leave a half-applied batch behind.
+        let targeted = indices.len();
+        let mut updates: Vec<(usize, todo::Task)> = Vec::with_capacity(targeted);
+        for abs in indices {
+            let mut task = self.tasks[abs].clone();
+            let added = match kind {
+                TagKind::Project => task.add_project(name),
+                TagKind::Context => task.add_context(name),
+            };
+            match added {
+                Ok(true) => updates.push((abs, task)),
+                Ok(false) => {}
+                Err(TagError::Invalid) => return BulkTagOutcome::InvalidName,
+                Err(TagError::Parse(e)) => return BulkTagOutcome::Error(StoreError::Parse(e)),
+            }
+        }
+        if updates.is_empty() {
+            return BulkTagOutcome::Nothing;
+        }
+        let changed = updates.len();
+        let unchanged = targeted - changed;
+
+        self.push_history();
+        for (abs, task) in updates {
+            self.tasks[abs] = task;
+        }
+        match self.persist() {
+            Ok(()) => BulkTagOutcome::Done { changed, unchanged },
+            Err(e) => BulkTagOutcome::Error(e),
+        }
+    }
 }
 
 /// Identity of a recurring task for duplicate-spawn detection: the body with
@@ -1013,5 +1109,112 @@ mod tests {
         assert_eq!(store.tasks().len(), 2);
         assert_eq!(store.tasks()[0].raw, "a");
         assert_eq!(store.tasks()[1].raw, "c");
+    }
+
+    fn raws(store: &Store) -> Vec<&str> {
+        store.tasks().iter().map(|task| task.raw.as_str()).collect()
+    }
+
+    #[test]
+    fn add_context_many_tags_and_leaves_already_tagged_alone() {
+        let mut store = build_store("a @home\nb\nc @home\n");
+        assert!(matches!(
+            store.add_context_many(&[0, 1, 2], "home"),
+            BulkTagOutcome::Done {
+                changed: 1,
+                unchanged: 2
+            }
+        ));
+        assert_eq!(raws(&store), ["a @home", "b @home", "c @home"]);
+        assert_eq!(
+            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+            "a @home\nb @home\nc @home\n"
+        );
+    }
+
+    #[test]
+    fn add_project_many_is_one_undo_step() {
+        let mut store = build_store("a\nb\nc\n");
+        assert!(matches!(
+            store.add_project_many(&[0, 2], "home"),
+            BulkTagOutcome::Done {
+                changed: 2,
+                unchanged: 0
+            }
+        ));
+        assert_eq!(raws(&store), ["a +home", "b", "c +home"]);
+        assert!(matches!(store.undo(), crate::core::UndoOutcome::Undone));
+        assert_eq!(raws(&store), ["a", "b", "c"]);
+        assert_eq!(
+            std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
+            "a\nb\nc\n"
+        );
+    }
+
+    #[test]
+    fn add_tag_many_trims_the_name() {
+        let mut store = build_store("a\n");
+        assert!(matches!(
+            store.add_context_many(&[0], "  home  "),
+            BulkTagOutcome::Done {
+                changed: 1,
+                unchanged: 0
+            }
+        ));
+        assert_eq!(raws(&store), ["a @home"]);
+    }
+
+    #[test]
+    fn add_tag_many_rejects_invalid_name_without_mutating() {
+        let mut store = build_store("a\nb\n");
+        let history_len = store.history.len();
+        for bad in ["", "   ", "two words", "@at", "pl:us"] {
+            assert!(matches!(
+                store.add_context_many(&[0, 1], bad),
+                BulkTagOutcome::InvalidName
+            ));
+            assert!(matches!(
+                store.add_project_many(&[0], bad),
+                BulkTagOutcome::InvalidName
+            ));
+        }
+        assert_eq!(raws(&store), ["a", "b"]);
+        assert_eq!(store.history.len(), history_len);
+    }
+
+    #[test]
+    fn add_tag_many_ignores_out_of_range_and_duplicate_indices() {
+        let mut store = build_store("a\nb\n");
+        assert!(matches!(
+            store.add_context_many(&[1, 1, 99], "home"),
+            BulkTagOutcome::Done {
+                changed: 1,
+                unchanged: 0
+            }
+        ));
+        assert_eq!(raws(&store), ["a", "b @home"]);
+    }
+
+    #[test]
+    fn add_tag_many_all_duplicates_is_nothing_with_no_history() {
+        let mut store = build_store("a @home\nb @home\n");
+        let history_len = store.history.len();
+        assert!(matches!(
+            store.add_context_many(&[0, 1], "home"),
+            BulkTagOutcome::Nothing
+        ));
+        assert_eq!(store.history.len(), history_len);
+        assert_eq!(raws(&store), ["a @home", "b @home"]);
+    }
+
+    #[test]
+    fn add_tag_many_aborts_after_external_edit() {
+        let mut store = build_store("a\nb\n");
+        std::fs::write(&store.file_path, "a\nb\nexternal\n").expect("write external change");
+        assert!(matches!(
+            store.add_context_many(&[0, 1], "home"),
+            BulkTagOutcome::Aborted(Reconcile::Reloaded)
+        ));
+        assert_eq!(raws(&store), ["a", "b", "external"]);
     }
 }

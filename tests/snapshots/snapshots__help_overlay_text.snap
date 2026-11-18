@@ -9,7 +9,7 @@ expression: buffer_to_text(&buf)
    +h│    gg / G            first / last task         fp / fc           filter project/context│     
    +f│    Ctrl-d / Ctrl-u   page down / up            ff / fs           saved filter pick/save│     
    +h│                                                S                 cycle sort            │     
-   +l│  EDITING                                       v                 visual / multi-select │     
+   +l│  EDITING                                       v                 multi-select, c/+ tags│     
    +p│    n                 new task                  l                 list view             │     
    +t│    e / i             edit (normal / insert)    a                 archive view          │     
      │    r                 reschedule task           A                 archive completed     │rd   

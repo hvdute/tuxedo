@@ -56,7 +56,10 @@ const VIEW: Section = (
         ("fp / fc", "filter project/context"),
         ("ff / fs", "saved filter pick/save"),
         ("S", "cycle sort"),
-        ("v", "visual / multi-select"),
+        // `c` / `+` become bulk adds while a multi-select is active, so the
+        // mode's own row names them rather than spending a second row (the
+        // overlay is height-bound and already clips its FORMAT tail).
+        ("v", "multi-select, c/+ tags"),
         ("l", "list view"),
         ("a", "archive view"),
         ("A", "archive completed"),

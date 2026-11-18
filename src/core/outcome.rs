@@ -158,6 +158,21 @@ pub enum BulkDeleteOutcome {
     Error(StoreError),
 }
 
+/// Result of adding one `+project` / `@context` to many tasks (upsert: tasks
+/// that already carry the tag are counted as `unchanged`, never removed).
+#[derive(Debug)]
+pub enum BulkTagOutcome {
+    Done {
+        changed: usize,
+        unchanged: usize,
+    },
+    /// Every targeted task already carried the tag; no history entry, no write.
+    Nothing,
+    InvalidName,
+    Aborted(Reconcile),
+    Error(StoreError),
+}
+
 #[derive(Debug)]
 pub enum ArchiveOutcome {
     Archived { count: usize },
