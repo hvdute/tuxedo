@@ -106,7 +106,8 @@ fn main() -> Result<()> {
             "{n} theme(s) skipped — check ~/.config/tuxedo/themes/"
         )),
     }
-    if std::env::var_os("TUXEDO_NO_UPDATE_CHECK").is_none() {
+    // Background update check is off by default (update::BG_CHECK_ENABLED).
+    if update::BG_CHECK_ENABLED && std::env::var_os("TUXEDO_NO_UPDATE_CHECK").is_none() {
         app_state.set_update_check(update::spawn_check());
     }
 

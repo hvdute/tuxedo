@@ -14,6 +14,9 @@
 //!    the tag through an mpsc channel. The TUI's status bar reads it and
 //!    appends an `↑ <version>` hint when newer than the running build. All
 //!    failures are silent — a stale or missing cache simply means no hint.
+//!
+//!    The background check is currently switched off at compile time via
+//!    [`BG_CHECK_ENABLED`]; `tuxedo update` (piece 1) still works by hand.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,6 +24,13 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Kill switch for the background update check at TUI startup.
+///
+/// `false` means the TUI never asks GitHub about newer releases (no `↑ version`
+/// hint, no network call). Flip to `true` to turn the hint back on.
+/// `tuxedo update` is unaffected — it is an explicit user request.
+pub const BG_CHECK_ENABLED: bool = false;
 
 /// How tuxedo appears to have been installed, judged by the path of the
 /// currently-running executable. Used to recommend the right upgrade command.

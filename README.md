@@ -170,6 +170,11 @@ update)` next to the version. The check runs in the background, is cached at
 `$XDG_CACHE_HOME/tuxedo/latest_version.json` for 24 h, and fails silently
 when offline. Set `TUXEDO_NO_UPDATE_CHECK=1` to disable.
 
+> **Note:** this build has the background check compiled out
+> (`update::BG_CHECK_ENABLED = false` in `src/update.rs`), so no status-bar
+> hint appears and no network call is made. `tuxedo update` still prints
+> upgrade instructions on request.
+
 ### Which file tuxedo opens
 
 Both the TUI and the CLI resolve the todo file the same way, in order:
