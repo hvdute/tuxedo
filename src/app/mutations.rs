@@ -39,9 +39,41 @@ impl App {
                 self.flash("uncompleted");
                 self.after_mutation(abs);
             }
+            // Only `complete_failed` produces this; keep the match exhaustive
+            // rather than panicking on a future caller.
+            CompleteOutcome::FailedMarked { abs } => self.after_mutation(abs),
             CompleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             CompleteOutcome::OutOfRange => {}
             CompleteOutcome::Error(e) => self.flash(format!("complete failed: {e}")),
+        }
+    }
+
+    /// `X` — write `@failed` (plus the optional free-text reason) and complete
+    /// the current task in one undoable step. A task that is already complete
+    /// still gets the annotation, so `X` doubles as "add a failure note".
+    pub fn complete_failed_on_current(&mut self, reason: &str) {
+        let Some(abs) = self.cur_abs() else {
+            return;
+        };
+        let reason = reason.trim();
+        let reason = (!reason.is_empty()).then_some(reason);
+        let label = match reason {
+            Some(r) => format!("failed: {r}"),
+            None => "failed".to_string(),
+        };
+        match self.store.complete_failed(abs, reason) {
+            CompleteOutcome::Completed { abs } | CompleteOutcome::FailedMarked { abs } => {
+                self.flash(label);
+                self.after_mutation(abs);
+            }
+            CompleteOutcome::CompletedSpawned { next, .. } => {
+                self.flash(format!("{label} +next"));
+                self.after_mutation(next);
+            }
+            CompleteOutcome::Uncompleted { abs } => self.after_mutation(abs),
+            CompleteOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            CompleteOutcome::OutOfRange => {}
+            CompleteOutcome::Error(e) => self.flash(format!("fail failed: {e}")),
         }
     }
 

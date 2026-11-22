@@ -15,9 +15,10 @@ expression: buffer_to_text(&buf)
                     │   edit current task (normal mode)                      e │1 Finish Q2 board   
  CONTEXTS           │   edit current task (insert mode)                      i │aptop               
    @errands         │   toggle complete                                      x │6                   
-   @home            │   delete task                                         dd │                    
-   @laptop          │   cycle priority                                       p │                    
-   @phone           │   move task down                                       J │                    
+   @home            │   mark task failed and complete                        X │                    
+   @laptop          │   delete task                                         dd │                    
+   @phone           │   cycle priority                                       p │                    
+                    │   move task down                                       J │                    
                     │   move task up                                         K │                    
                     │   add project to current task                          + │                    
                     │   add or remove context on current task                c │                    
@@ -25,7 +26,6 @@ expression: buffer_to_text(&buf)
                     │   copy body to clipboard                              yb │                    
                     │   open task note                                       o │                    
                     │   create or open task note                             O │                    
-                    │   undo                                                 u │                    
                     │  ↑↓ / Ctrl-N/P navigate · Enter run · Esc cancel         │                    
                     └──────────────────────────────────────────────────────────┘                    
                                                                                                     

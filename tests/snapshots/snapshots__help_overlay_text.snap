@@ -13,7 +13,7 @@ expression: buffer_to_text(&buf)
    +p│    n                 new task                  l                 list view             │     
    +t│    e / i             edit (normal / insert)    a                 archive view · filter │     
      │    r                 reschedule task           A                 archive completed     │rd   
- CONT│    x                 toggle complete           H                 show done in list     │     
+ CONT│    x / X             complete / mark failed    H                 show done in list     │     
    @e│    dd                delete task               F                 show future in list   │     
    @h│    p                 cycle priority A→B→C→·    m                 add/remove from my day│     
    @l│    J / K             move task down / up       M                 show only my day      │     

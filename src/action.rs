@@ -17,6 +17,9 @@ pub enum Action {
     /// Edit the current task starting in Insert mode (`i`).
     BeginEditInsert,
     ToggleComplete,
+    /// `X` — prompt for an optional failure reason, then annotate the task
+    /// with `@failed` + `fail:"…"` and complete it.
+    CompleteFailed,
     Delete,
     Reschedule,
     CyclePriority,
@@ -82,6 +85,7 @@ impl Action {
             "begin_edit" | "edit" => Some(Self::BeginEdit),
             "begin_edit_insert" | "edit_insert" => Some(Self::BeginEditInsert),
             "toggle_complete" => Some(Self::ToggleComplete),
+            "complete_failed" | "mark_failed" | "fail" => Some(Self::CompleteFailed),
             "delete" => Some(Self::Delete),
             "reschedule" => Some(Self::Reschedule),
             "cycle_priority" => Some(Self::CyclePriority),
@@ -229,6 +233,18 @@ mod tests {
         assert_eq!(
             Action::from_keybind_name("create_note"),
             Some(Action::CreateOrOpenNote)
+        );
+    }
+
+    #[test]
+    fn complete_failed_is_rebindable() {
+        assert_eq!(
+            Action::from_keybind_name("complete_failed"),
+            Some(Action::CompleteFailed)
+        );
+        assert_eq!(
+            Action::from_keybind_name("mark_failed"),
+            Some(Action::CompleteFailed)
         );
     }
 

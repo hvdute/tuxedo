@@ -21,6 +21,12 @@ pub(crate) mod test_support;
 pub use archive::Archive;
 pub use history::History;
 pub use mutations::TagKind;
+
+/// Context tuxedo writes when the user marks a task failed (`X`). Failure is
+/// an annotation on a *completed* task, so unlike other contexts this one is
+/// counted done-inclusive and its filter reveals the matching completed rows;
+/// otherwise the tag would vanish the moment it is written.
+pub const FAILED_CONTEXT: &str = "failed";
 pub use outcome::{
     AddOutcome, ArchiveDeleteOutcome, ArchiveOutcome, BulkCompleteOutcome, BulkDeleteOutcome,
     BulkTagOutcome, CompleteOutcome, DeleteOutcome, DrainReport, EditOutcome, MoveOutcome,

@@ -244,6 +244,26 @@ fn find_quoted_kv(s: &str, key: &str) -> Vec<String> {
     rest[..end].split(". ").map(str::to_owned).collect()
 }
 
+/// Byte span of the first quoted `key:"…"` token at or after `from`, with both
+/// boundaries exclusive of surrounding whitespace (the span starts at the key
+/// and ends just past the closing quote).
+fn find_quoted_kv_span(s: &str, key: &str, from: usize) -> Option<(usize, usize)> {
+    let prefix = format!("{key}:");
+    let mut search = from;
+    while let Some(rel) = s[search..].find(&prefix) {
+        let start = search + rel;
+        search = start + prefix.len();
+        let boundary = start == 0 || s.as_bytes()[start - 1].is_ascii_whitespace();
+        if !boundary || !s[start + prefix.len()..].starts_with('"') {
+            continue;
+        }
+        let value_start = start + prefix.len() + 1;
+        let rel_end = s[value_start..].find('"')?;
+        return Some((start, value_start + rel_end + 1));
+    }
+    None
+}
+
 fn is_valid_key(k: &str) -> bool {
     let mut chars = k.chars();
     let Some(first) = chars.next() else {
@@ -555,6 +575,56 @@ impl Task {
         }
         let new_raw = tokens.join(" ");
         self.replace_from_raw(&new_raw).map_err(TagError::Parse)?;
+        Ok(true)
+    }
+
+    /// Set a quoted `key:"value"` token, overwriting the first existing one in
+    /// place and dropping later duplicates (or appending when absent). Unlike
+    /// [`Task::set_kv`], the value may contain whitespace; a delimiter quote or
+    /// line break in the input is folded so the field always closes. Returns
+    /// `Ok(true)` when the line changed.
+    pub fn set_quoted_kv(&mut self, key: &str, value: &str) -> Result<bool, TagError> {
+        if !is_valid_tag_name(key) {
+            return Err(TagError::Invalid);
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(TagError::Invalid);
+        }
+        let value: String = value
+            .chars()
+            .map(|c| match c {
+                '"' => '\'',
+                '\n' | '\r' | '\t' => ' ',
+                c => c,
+            })
+            .collect();
+        let token = format!("{key}:\"{value}\"");
+
+        // Span edits keep the first token's position, matching `set_kv`. A
+        // whitespace-token walk can't do this: the value itself contains
+        // spaces, so the token boundary is only visible via the quotes.
+        let mut raw = self.raw.clone();
+        match find_quoted_kv_span(&raw, key, 0) {
+            None => raw = format!("{} {token}", raw.trim_end()),
+            Some((start, end)) => {
+                if raw[start..end] == token && find_quoted_kv_span(&raw, key, end).is_none() {
+                    return Ok(false);
+                }
+                let mut out = String::with_capacity(raw.len() + token.len());
+                out.push_str(&raw[..start]);
+                out.push_str(&token);
+                let mut rest = end;
+                while let Some((s, e)) = find_quoted_kv_span(&raw, key, rest) {
+                    out.push_str(&raw[rest..s]);
+                    rest = e;
+                }
+                out.push_str(&raw[rest..]);
+                raw = out;
+            }
+        }
+        let raw = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.replace_from_raw(&raw).map_err(TagError::Parse)?;
         Ok(true)
     }
 
@@ -968,6 +1038,47 @@ mod tests {
         assert!(t.set_kv("myday", "2026-11-16").unwrap());
         assert_eq!(t.raw, "Task alpha myday:2026-11-16");
         assert!(!t.set_kv("myday", "2026-11-16").unwrap());
+    }
+
+    #[test]
+    fn set_quoted_kv_keeps_spaces_in_position() {
+        let mut t = parse_line("Pay rent due:2026-05-15 tail").unwrap();
+        assert!(t.set_quoted_kv("fail", "bank  was down").unwrap());
+        // Inner whitespace collapses like every other raw edit.
+        assert_eq!(t.raw, "Pay rent due:2026-05-15 tail fail:\"bank was down\"");
+        // The token is metadata, not body text.
+        assert_eq!(body_only(&t.raw), "Pay rent tail");
+        assert_eq!(
+            t.metadata(),
+            vec![("fail".to_string(), "bank was down".to_string())]
+        );
+    }
+
+    #[test]
+    fn set_quoted_kv_replaces_first_and_drops_duplicates() {
+        let mut t = parse_line("a fail:\"old\" b fail:\"older\" c").unwrap();
+        assert!(t.set_quoted_kv("fail", "new").unwrap());
+        assert_eq!(t.raw, "a fail:\"new\" b c");
+        assert!(!t.set_quoted_kv("fail", "new").unwrap());
+    }
+
+    #[test]
+    fn set_quoted_kv_folds_delimiter_and_rejects_empty() {
+        let mut t = parse_line("a").unwrap();
+        assert!(t.set_quoted_kv("fail", "it said \"no\"").unwrap());
+        assert_eq!(t.raw, "a fail:\"it said 'no'\"");
+        assert!(matches!(
+            t.set_quoted_kv("fail", "   "),
+            Err(TagError::Invalid)
+        ));
+    }
+
+    #[test]
+    fn set_quoted_kv_ignores_key_prefix_inside_a_word() {
+        // `myfail:"x"` is not a `fail:` token.
+        let mut t = parse_line("a myfail:\"x\"").unwrap();
+        assert!(t.set_quoted_kv("fail", "y").unwrap());
+        assert_eq!(t.raw, "a myfail:\"x\" fail:\"y\"");
     }
 
     #[test]

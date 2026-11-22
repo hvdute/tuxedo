@@ -29,6 +29,7 @@ pub enum Mode {
     Settings,
     PromptProject,       // text input → add project on current task
     PromptContext,       // text input → add/remove context on current task
+    PromptFailReason,    // text input → optional reason, then mark failed + complete
     PromptRenameProject, // text input → rename all project occurrences on current project in project list
     PromptRenameContext, // text input → rename all context occurrences on current context in context list
     PickProject,         // j/k cycles through projects to filter by

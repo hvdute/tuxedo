@@ -371,6 +371,8 @@ fn cmd_done(store: &mut Store, pos: &[String], json: bool) -> i32 {
                 ));
             }
             CompleteOutcome::Uncompleted { .. } | CompleteOutcome::OutOfRange => {}
+            // Only the TUI annotates failures; the CLI never produces this.
+            CompleteOutcome::FailedMarked { .. } => {}
             CompleteOutcome::Aborted(_) => code = err("file changed on disk; nothing done"),
             CompleteOutcome::Error(e) => code = store_error(json, "done", e),
         }

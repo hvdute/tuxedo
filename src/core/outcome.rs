@@ -58,6 +58,11 @@ pub enum CompleteOutcome {
     Uncompleted {
         abs: usize,
     },
+    /// `@failed` / `fail:` written on a task that was already complete, so
+    /// only the failure annotation changed.
+    FailedMarked {
+        abs: usize,
+    },
     Aborted(Reconcile),
     OutOfRange,
     Error(StoreError),

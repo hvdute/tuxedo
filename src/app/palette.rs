@@ -38,6 +38,11 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::ToggleComplete,
     },
     PaletteEntry {
+        label: "mark task failed and complete",
+        keys: "X",
+        action: Action::CompleteFailed,
+    },
+    PaletteEntry {
         label: "delete task",
         keys: "dd",
         action: Action::Delete,
@@ -537,6 +542,7 @@ mod tests {
             Action::BeginEdit,
             Action::BeginEditInsert,
             Action::ToggleComplete,
+            Action::CompleteFailed,
             Action::Delete,
             Action::CyclePriority,
             Action::MoveTaskDown,

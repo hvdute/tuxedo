@@ -347,6 +347,7 @@ fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
         Mode::Settings => handle_settings(app, key),
         Mode::PromptProject
         | Mode::PromptContext
+        | Mode::PromptFailReason
         | Mode::PromptRenameProject
         | Mode::PromptRenameContext
         | Mode::PromptSaveFilter => handle_prompt(app, key),
@@ -988,6 +989,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
                 None => match prev_mode {
                     Mode::PromptProject => app.add_project_to_current(&value),
                     Mode::PromptContext => app.toggle_context_on_current(&value),
+                    Mode::PromptFailReason => app.complete_failed_on_current(&value),
                     Mode::PromptSaveFilter => app.save_current_filter_as(&value),
                     Mode::PromptRenameProject => app.rename_current_project_as(&value),
                     Mode::PromptRenameContext => app.rename_current_context_as(&value),
@@ -1048,6 +1050,8 @@ fn resolve_normal_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) -> O
         KeyCode::Char('o') => Action::OpenNote,
         KeyCode::Char('O') => Action::CreateOrOpenNote,
         KeyCode::Char('x') => Action::ToggleComplete,
+        // Uppercase `X` completes as failed, taking an optional reason.
+        KeyCode::Char('X') => Action::CompleteFailed,
         // 'dd' chord. First press arms; second fires.
         KeyCode::Char('d') if app.chord.toggle('d') => Action::Delete,
         // 'yy' chord copies the whole line; 'yb' (after 'y' is armed) copies
@@ -1142,6 +1146,7 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::ToggleSelected
             | Action::BeginPromptProject
             | Action::BeginPromptContext
+            | Action::CompleteFailed
             | Action::ToggleShowDone
             | Action::ToggleShowFuture
             | Action::ToggleMyDay
@@ -1211,6 +1216,19 @@ fn apply_action(app: &mut App, action: Action) {
                 app.complete_selected();
             } else if let Some(abs) = app.cur_abs() {
                 app.toggle_complete(abs);
+            }
+        }
+        Action::CompleteFailed => {
+            // Single-task action: the reason is per-task, so a Visual
+            // selection doesn't widen it. Say so instead of silently acting on
+            // the cursor row while rows are ticked.
+            if app.mode == Mode::Visual && !app.selection.is_empty() {
+                app.flash("single task only · Esc leaves visual");
+            } else if app.cur_abs().is_some() {
+                app.mode = Mode::PromptFailReason;
+                app.draft_clear();
+            } else {
+                app.flash("no task selected");
             }
         }
         Action::Delete => {
@@ -1820,7 +1838,9 @@ mod tests {
     /// `/tmp/inbox.txt` in these unit tests).
     fn press(app: &mut App, k: KeyEvent) {
         match app.mode {
-            Mode::PromptProject | Mode::PromptContext => handle_prompt(app, k),
+            Mode::PromptProject | Mode::PromptContext | Mode::PromptFailReason => {
+                handle_prompt(app, k)
+            }
             _ => handle_normal(app, k, &KeyBindings::default()),
         }
     }
@@ -1932,6 +1952,119 @@ mod tests {
         // A later single-task `+` must not inherit the bulk target.
         press(&mut app, key('+'));
         assert!(app.pending_bulk_tag.is_none());
+    }
+
+    #[test]
+    fn capital_x_prompts_then_marks_failed_with_reason() {
+        let mut app = build_app_with_archive("deploy release +work\n", None);
+        press(&mut app, key('X'));
+        assert_eq!(app.mode, Mode::PromptFailReason);
+        assert_eq!(app.draft.text(), "", "reason starts empty");
+
+        for c in "bank down".chars() {
+            press(&mut app, key(c));
+        }
+        press(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            task_lines(&app),
+            ["x 2026-05-06 2026-05-06 deploy release +work @failed fail:\"bank down\""]
+        );
+        assert!(app.tasks()[0].done);
+        assert_eq!(app.flash_active(), Some("failed: bank down"));
+
+        // One undo reverts both the tags and the completion.
+        press(&mut app, key('u'));
+        assert_eq!(task_lines(&app), ["deploy release +work"]);
+    }
+
+    #[test]
+    fn capital_x_enter_on_empty_reason_still_marks_failed() {
+        let mut app = build_app_with_archive("a\n", None);
+        press(&mut app, key('X'));
+        press(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(task_lines(&app), ["x 2026-05-06 2026-05-06 a @failed"]);
+        assert_eq!(app.flash_active(), Some("failed"));
+    }
+
+    #[test]
+    fn failed_filter_is_reachable_after_completing_with_x() {
+        let mut app = build_app_with_archive("ship report\n", None);
+        press(&mut app, key('X'));
+        press(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.tasks()[0].done);
+        // Completed rows are hidden with show-done off, so the sidebar keeps
+        // the `@failed` row reachable through the picker instead.
+        assert!(app.visible_indices().is_empty());
+
+        apply_action(&mut app, Action::PickContext);
+        assert_eq!(app.mode, Mode::PickContext);
+        assert_eq!(app.filter().context.as_deref(), Some("failed"));
+        assert_eq!(
+            app.visible_indices().len(),
+            1,
+            "the @failed filter reveals the completed row"
+        );
+    }
+
+    #[test]
+    fn capital_x_esc_leaves_task_untouched() {
+        let mut app = build_app_with_archive("a\n", None);
+        press(&mut app, key('X'));
+        for c in "nope".chars() {
+            press(&mut app, key(c));
+        }
+        press(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(task_lines(&app), ["a"]);
+    }
+
+    #[test]
+    fn capital_x_annotates_an_already_completed_task() {
+        let mut app = build_app_with_archive("x 2026-05-05 2026-05-01 ship it\n", None);
+        app.prefs.show_done = true;
+        app.recompute_visible();
+        press(&mut app, key('X'));
+        assert_eq!(app.mode, Mode::PromptFailReason);
+        for c in "reverted".chars() {
+            press(&mut app, key(c));
+        }
+        press(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            task_lines(&app),
+            ["x 2026-05-05 2026-05-01 ship it @failed fail:\"reverted\""]
+        );
+        assert!(app.tasks()[0].done, "the task stays complete");
+    }
+
+    #[test]
+    fn capital_x_refuses_a_visual_selection() {
+        let mut app = build_app_with_archive("a\nb\n", None);
+        press(&mut app, key('v'));
+        press(&mut app, key(' '));
+        apply_action(&mut app, Action::CompleteFailed);
+        assert_eq!(app.mode, Mode::Visual, "the prompt stays shut");
+        assert_eq!(
+            app.flash_active(),
+            Some("single task only · Esc leaves visual")
+        );
+        assert_eq!(task_lines(&app), ["a", "b"]);
+    }
+
+    #[test]
+    fn capital_x_is_read_only_in_archive() {
+        let mut app = build_app_with_archive("live\n", Some("x 2026-05-02 2026-04-02 archived\n"));
+        app.set_view(View::Archive);
+        apply_action(&mut app, Action::CompleteFailed);
+        assert_eq!(app.flash_active(), Some("read-only in archive"));
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn capital_x_resolves_to_complete_failed() {
+        let mut app = build_app_with_archive("a\n", None);
+        assert_eq!(resolve(&mut app, key('X')), Some(Action::CompleteFailed));
     }
 
     #[test]

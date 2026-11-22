@@ -80,6 +80,9 @@ impl App {
                     replace_end: text.len(),
                 })
             }
+            // Free-text prompt: a leading `@`/`+` is prose, not a tag, so the
+            // completer stays out of the way.
+            Mode::PromptFailReason => None,
             _ => {
                 let tok = active_token(self.draft.text(), self.draft.cursor())?;
                 let token_start = tok.start;

@@ -420,12 +420,15 @@ fn preview_line<'a>(app: &App) -> Line<'a> {
 
 pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    let (sigil, label) = match app.mode {
-        Mode::PromptProject => ("+", " ADD PROJECT "),
-        Mode::PromptContext => ("@", " TOGGLE CONTEXT "),
-        Mode::PromptSaveFilter => ("✦", " SAVE FILTER AS "),
-        Mode::PromptRenameProject => ("✦", " RENAME PROJECT "),
-        Mode::PromptRenameContext => ("✦", " RENAME CONTEXT "),
+    let (sigil, label, accent) = match app.mode {
+        Mode::PromptProject => ("+", " ADD PROJECT ", theme.project),
+        Mode::PromptContext => ("@", " TOGGLE CONTEXT ", theme.context),
+        // Tag sigils stay glued to the typed name (`@home`); the decorative
+        // marks are separated from free text so they don't read as one word.
+        Mode::PromptFailReason => ("✗ ", " MARK FAILED ", theme.overdue),
+        Mode::PromptSaveFilter => ("✦ ", " SAVE FILTER AS ", theme.accent),
+        Mode::PromptRenameProject => ("✦ ", " RENAME PROJECT ", theme.accent),
+        Mode::PromptRenameContext => ("✦ ", " RENAME CONTEXT ", theme.accent),
         _ => return,
     };
     let block = Block::default()
@@ -433,9 +436,7 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
         .border_style(Style::default().fg(theme.border).bg(theme.panel))
         .title(Line::from(Span::styled(
             label,
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         )))
         .style(Style::default().bg(theme.panel));
     let inner = block.inner(area);
@@ -452,13 +453,7 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
         Span::raw("  "),
         Span::styled(
             sigil,
-            Style::default()
-                .fg(if sigil == "+" {
-                    theme.project
-                } else {
-                    theme.context
-                })
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ),
     ];
     spans.extend(draft_cursor_spans(

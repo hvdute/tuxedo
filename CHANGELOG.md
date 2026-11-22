@@ -10,6 +10,13 @@ Local development build (not published). Everything below is in `main`.
 
 ### Added
 
+- **Mark failed with a reason.** `X` prompts for an optional failure note,
+  then writes `@failed` plus a quoted `fail:"…"` token and completes the task
+  in one undoable step. Enter on an empty prompt still marks it failed; on an
+  already-completed task `X` only adds the annotation. Because the tag is
+  written on completion, `@failed` is counted done-inclusive and the `failed`
+  context filter reveals completed failures even with show-done off.
+  Rebindable as `complete_failed` (`mark_failed` / `fail` are aliases).
 - **Bulk add context / project.** In visual mode, `c` and `+` apply one
   `@context` / `+project` to every selected task (add-if-missing, never
   removes) as a single undoable step. Tasks that already carry the tag are
