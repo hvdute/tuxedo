@@ -27,7 +27,7 @@ const EDITING: Section = (
         ("n", "new task"),
         ("e / i", "edit (normal / insert)"),
         ("r", "reschedule task"),
-        ("x", "toggle complete"),
+        ("x / X", "complete / mark failed"),
         ("dd", "delete task"),
         ("p", "cycle priority A→B→C→·"),
         ("J / K", "move task down / up"),

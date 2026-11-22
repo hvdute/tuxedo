@@ -135,6 +135,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         }
         Mode::PromptProject
         | Mode::PromptContext
+        | Mode::PromptFailReason
         | Mode::PromptSaveFilter
         | Mode::PromptRenameProject
         | Mode::PromptRenameContext => {

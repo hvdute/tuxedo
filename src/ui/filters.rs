@@ -27,6 +27,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         ordered_unique(source, |t| &t.contexts)
     };
+    // Failure is recorded on completion, so the live tally above would drop
+    // `@failed` as soon as `X` writes it. Fold in the done-inclusive row.
+    filter::ensure_failed_row(source, &mut contexts);
     // My Day membership is a `myday:` value, not a `@today` tag, so a
     // hand-edited line can be on today's list without the context. Inject the
     // row anyway: the sidebar is where "which view am I in" is answered, and a

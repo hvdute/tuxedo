@@ -251,6 +251,24 @@ fn list_with_project_filter() {
 }
 
 #[test]
+fn list_with_failed_context() {
+    // `@failed` is written on completion, so the sidebar must keep showing the
+    // row even though the done row itself is hidden by default.
+    let raw = "deploy release +work\nship report @home\n";
+    std::fs::write(FIXTURE_PATH, raw).expect("seed fixture file");
+    let mut app = App::new(
+        PathBuf::from(FIXTURE_PATH),
+        raw.to_string(),
+        "2026-05-06".to_string(),
+        Config::default(),
+    );
+    app.config_path = Some(PathBuf::from(FIXTURE_CONFIG_PATH));
+    app.prefs.density = Density::Compact;
+    app.complete_failed_on_current("bank down");
+    snapshot_app("list_with_failed_context", &app);
+}
+
+#[test]
 fn list_grouped_by_due() {
     let mut app = make_app();
     // Default sort is Priority (groups by priority bucket); cycle once to
@@ -342,6 +360,14 @@ fn help_overlay() {
     let mut app = make_app();
     app.mode = Mode::Help;
     snapshot_app("help_overlay", &app);
+}
+
+#[test]
+fn fail_reason_prompt() {
+    let mut app = make_app();
+    app.mode = Mode::PromptFailReason;
+    app.draft_set_insert("card declined".to_string());
+    snapshot_app("fail_reason_prompt", &app);
 }
 
 #[test]

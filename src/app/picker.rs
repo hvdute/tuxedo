@@ -1,6 +1,6 @@
 use super::App;
 use super::types::{Mode, View};
-use crate::core::filter::{unique_values, unique_values_any};
+use crate::core::filter::{self, ordered_unique, ordered_unique_any};
 
 impl App {
     /// Enter project-picker mode. Seeds the filter from the cursor task's
@@ -27,7 +27,10 @@ impl App {
     }
 
     pub fn enter_pick_context(&mut self) {
-        let all = self.picker_values(|t| &t.contexts);
+        let mut rows = self.picker_rows(|t| &t.contexts);
+        // `@failed` sits on completed rows, which the live tally skips.
+        filter::ensure_failed_row(self.filter_source(), &mut rows);
+        let all: Vec<String> = rows.into_iter().map(|(name, _)| name).collect();
         if all.is_empty() {
             self.flash("no contexts");
             return;
@@ -52,9 +55,19 @@ impl App {
     /// tally; the list keeps skipping done rows so the picker's cycle order
     /// matches the counts the sidebar renders next to it.
     fn picker_values(&self, pick: impl Fn(&crate::todo::Task) -> &Vec<String>) -> Vec<String> {
+        self.picker_rows(pick)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    fn picker_rows(
+        &self,
+        pick: impl Fn(&crate::todo::Task) -> &Vec<String>,
+    ) -> Vec<(String, usize)> {
         match self.view {
-            View::Archive => unique_values_any(self.filter_source(), pick),
-            _ => unique_values(self.filter_source(), pick),
+            View::Archive => ordered_unique_any(self.filter_source(), pick),
+            _ => ordered_unique(self.filter_source(), pick),
         }
     }
 

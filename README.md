@@ -300,6 +300,7 @@ begin_add            = "n"
 begin_edit           = "e"
 begin_edit_insert    = "i"
 toggle_complete      = "x"
+complete_failed      = "X"
 delete               = "dd"
 reschedule           = "r"
 cycle_priority       = "p"
@@ -395,6 +396,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | `e` | edit current task in Normal mode (see [Edit dialog](#edit-dialog)) |
 | `i` | edit current task in Insert mode (see [Edit dialog](#edit-dialog)) |
 | `x` | toggle complete |
+| `X` | mark failed (optional reason) and complete |
 | `dd` | delete task |
 | `p` | cycle priority A → B → C → · |
 | `J` / `K` | move task down / up within current sort ties |
@@ -409,6 +411,17 @@ and due date, due mode requires matching due date, created mode requires a
 matching creation date, and file mode allows unrestricted movement. Visual
 selections move in one undoable operation and must be fully visible within
 one sort tie.
+
+`X` opens a one-line prompt for an optional failure reason and then, in a
+single undoable step, appends `@failed`, writes the reason as a quoted
+`fail:"…"` token, and completes the task. Enter on an empty prompt confirms
+without a reason. On a task that is already complete, `X` only adds the
+`@failed` / `fail:` annotation — the task stays completed and keeps its done
+date. The reason is metadata, so it stays out of the task body and shows up in
+the detail pane; a recurring task's next occurrence never inherits the failure
+tags. Because failures are recorded on completed tasks, `@failed` stays in the
+context sidebar after completion and selecting it (`fc`) reveals the completed
+failed tasks even with show-done off.
 
 ### Edit dialog
 

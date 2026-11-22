@@ -180,7 +180,13 @@ pub fn list_predicate(
     needle: Option<&ResolvedNeedle>,
 ) -> bool {
     if t.done && !show_done {
-        return false;
+        // `@failed` is written as part of completing a task, so skipping done
+        // rows would make a `@failed` filter a guaranteed dead end. Let the
+        // explicitly filtered failures through.
+        let failed_filter = filter.context.as_deref() == Some(super::FAILED_CONTEXT);
+        if !(failed_filter && is_failed(t)) {
+            return false;
+        }
     }
     if !show_future && is_future_threshold(t, today) {
         return false;
@@ -252,6 +258,37 @@ fn cmp_created(tasks: &[Task]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
     }
+}
+
+/// True if `t` carries the `@failed` context.
+pub fn is_failed(t: &Task) -> bool {
+    t.contexts.iter().any(|c| c == super::FAILED_CONTEXT)
+}
+
+/// How many tasks carry `@failed`, completed ones included.
+pub fn failed_count(tasks: &[Task]) -> usize {
+    tasks.iter().filter(|t| is_failed(t)).count()
+}
+
+/// Fold the done-inclusive `@failed` row into a live-tag tally.
+///
+/// Every other context is counted from live tasks only, but failure is
+/// recorded *on completion*, so the default tally would drop `@failed` the
+/// instant `X` writes it. The row keeps the same count-desc / name-asc order
+/// as [`ordered_unique`] so the sidebar and the `fc` picker stay in sync.
+pub fn ensure_failed_row(tasks: &[Task], rows: &mut Vec<(String, usize)>) {
+    let count = failed_count(tasks);
+    if count == 0 {
+        return;
+    }
+    match rows
+        .iter_mut()
+        .find(|(name, _)| name == super::FAILED_CONTEXT)
+    {
+        Some(row) => row.1 = count,
+        None => rows.push((super::FAILED_CONTEXT.to_string(), count)),
+    }
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 }
 
 /// Order projects/contexts the same way the filter sidebar does:
@@ -439,6 +476,59 @@ mod tests {
         let mut indices = vec![0, 1, 2, 3, 4, 5];
         sort_by_prefs(&mut indices, &tasks, Sort::Priority);
         assert_eq!(indices, [3, 2, 4, 0, 1, 5]);
+    }
+
+    #[test]
+    fn failed_context_counts_and_row_survive_completion() {
+        let tasks = crate::todo::parse_file(
+            "x 2026-05-05 2026-05-01 done @failed fail:\"why\"\nlive @home\n",
+        );
+        assert_eq!(failed_count(&tasks), 1);
+
+        // Live tally sees only @home; the injected row reports the failed task.
+        let mut rows = ordered_unique(&tasks, |t| &t.contexts);
+        assert_eq!(rows, vec![("home".to_string(), 1)]);
+        ensure_failed_row(&tasks, &mut rows);
+        assert_eq!(
+            rows,
+            vec![("failed".to_string(), 1), ("home".to_string(), 1)]
+        );
+
+        // No failed rows → no injection.
+        let plain_tasks = crate::todo::parse_file("a @home\n");
+        let mut plain = ordered_unique(&plain_tasks, |t| &t.contexts);
+        ensure_failed_row(&plain_tasks, &mut plain);
+        assert!(!plain.iter().any(|(name, _)| name == "failed"));
+    }
+
+    #[test]
+    fn failed_filter_reveals_completed_failures_without_show_done() {
+        let tasks = crate::todo::parse_file(
+            "x 2026-05-05 2026-05-01 failed one @failed\nx 2026-05-05 2026-05-01 failed one @work\nlive @failed\n",
+        );
+        let filter = Filter {
+            context: Some("failed".to_string()),
+            ..Filter::default()
+        };
+        let keep: Vec<usize> = (0..tasks.len())
+            .filter(|&i| list_predicate(&tasks[i], false, false, "2026-05-06", &filter, None))
+            .collect();
+        // Done rows carrying @failed pass; done rows without it stay hidden.
+        assert_eq!(keep, vec![0, 2]);
+
+        // Another context filter keeps the normal show-done gate.
+        let work = Filter {
+            context: Some("work".to_string()),
+            ..Filter::default()
+        };
+        assert!(!list_predicate(
+            &tasks[1],
+            false,
+            false,
+            "2026-05-06",
+            &work,
+            None
+        ));
     }
 
     #[test]

@@ -1,0 +1,36 @@
+---
+source: tests/snapshots.rs
+expression: buffer_to_text(&buf)
+---
+ FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot.txt  •  1 task DETAIL                           
+                                                                                                    
+ PROJECTS                  (1)  NO PRIORITY  ───────────────────── priority                         
+   tag with +project        1 ▸     ship report @home              created   —                      
+                                                                   projects                         
+ CONTEXTS                                                          contexts  @home                  
+   @failed           1                                                                              
+   @home             1                                             RAW                              
+                                                                                                    
+                                                                   ship report @home                
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ NORMAL · failed: bank down   j/k · n new · r reschedule · x d1 open · 2026-05-06 · tuxedo 2026.8.1

@@ -3,6 +3,7 @@ use super::outcome::{
     AddOutcome, BulkCompleteOutcome, BulkDeleteOutcome, BulkTagOutcome, CompleteOutcome,
     DeleteOutcome, EditOutcome, MoveOutcome, PriorityOutcome, Reconcile, StoreError, TagOutcome,
 };
+use crate::core::FAILED_CONTEXT;
 use crate::core::outcome::RenameOutcome;
 use crate::recurrence::{self, RecSpec};
 use crate::todo::{self, TagError};
@@ -64,25 +65,11 @@ impl Store {
         };
         match result {
             Ok(()) => {
-                let spawned = rec_spec.and_then(|spec| {
-                    let next_raw = build_next_instance(
-                        &raw_before,
-                        due_before.as_deref(),
-                        &spec,
-                        &self.today,
-                    )?;
-                    // A single occurrence yields at most one live successor.
-                    let identity = recurrence_identity(&next_raw);
-                    let already_live = self.tasks.iter().enumerate().any(|(i, t)| {
-                        i != abs && !t.done && recurrence_identity(&t.raw) == identity
-                    });
-                    if already_live {
-                        return None;
-                    }
-                    let parsed = todo::parse_line(&next_raw).ok()?;
-                    self.tasks.insert(abs + 1, parsed);
-                    Some(abs + 1)
-                });
+                let spawned = if was_done {
+                    None
+                } else {
+                    self.spawn_successor(abs, &raw_before, due_before.as_deref(), rec_spec)
+                };
                 if let Err(e) = self.persist() {
                     return CompleteOutcome::Error(e);
                 }
@@ -94,6 +81,100 @@ impl Store {
             }
             Err(e) => CompleteOutcome::Error(StoreError::Parse(e)),
         }
+    }
+
+    /// Mark `abs` failed and complete in one atomic step: append `@failed`,
+    /// write the optional free-text reason as a quoted `fail:"…"` token, and
+    /// complete the task unless it already is. A task that is already done
+    /// still gets the annotation — that is how the TUI adds a failure note to
+    /// an existing completion.
+    pub fn complete_failed(&mut self, abs: usize, reason: Option<&str>) -> CompleteOutcome {
+        match self.reconcile() {
+            Reconcile::Unchanged => {}
+            other => return CompleteOutcome::Aborted(other),
+        }
+        let Some(t) = self.tasks.get(abs) else {
+            return CompleteOutcome::OutOfRange;
+        };
+        let was_done = t.done;
+        // Capture the pre-tag raw/due: the recurring successor must not inherit
+        // `@failed` / `fail:` from this failed occurrence.
+        let rec_spec = if was_done {
+            None
+        } else {
+            t.rec.as_deref().and_then(recurrence::parse_rec_spec)
+        };
+        let raw_before = t.raw.clone();
+        let due_before = t.due.clone();
+
+        let mut task = t.clone();
+        if let Err(e) = task.add_context(FAILED_CONTEXT) {
+            return match e {
+                TagError::Invalid => CompleteOutcome::Error(StoreError::Tag(e)),
+                TagError::Parse(e) => CompleteOutcome::Error(StoreError::Parse(e)),
+            };
+        }
+        if let Some(reason) = reason {
+            let reason = reason.trim();
+            if !reason.is_empty()
+                && let Err(e) = task.set_quoted_kv("fail", reason)
+            {
+                return match e {
+                    TagError::Invalid => CompleteOutcome::Error(StoreError::Tag(e)),
+                    TagError::Parse(e) => CompleteOutcome::Error(StoreError::Parse(e)),
+                };
+            }
+        }
+        if !was_done && let Err(e) = task.mark_done(&self.today) {
+            return CompleteOutcome::Error(StoreError::Parse(e));
+        }
+        // Re-pressing `X` with the same reason on an already-annotated task
+        // changes nothing: skip the write and the undo entry.
+        if task.raw == raw_before {
+            return CompleteOutcome::FailedMarked { abs };
+        }
+
+        self.push_history();
+        self.tasks[abs] = task;
+        let spawned = if was_done {
+            None
+        } else {
+            self.spawn_successor(abs, &raw_before, due_before.as_deref(), rec_spec)
+        };
+        if let Err(e) = self.persist() {
+            return CompleteOutcome::Error(e);
+        }
+        match (was_done, spawned) {
+            (true, _) => CompleteOutcome::FailedMarked { abs },
+            (false, Some(next)) => CompleteOutcome::CompletedSpawned { abs, next },
+            (false, None) => CompleteOutcome::Completed { abs },
+        }
+    }
+
+    /// Insert the next occurrence of a recurring task directly below `abs`,
+    /// unless an identical live instance already exists. `raw_before` and
+    /// `due_before` must be the pre-completion values.
+    fn spawn_successor(
+        &mut self,
+        abs: usize,
+        raw_before: &str,
+        due_before: Option<&str>,
+        spec: Option<RecSpec>,
+    ) -> Option<usize> {
+        let next_raw = build_next_instance(raw_before, due_before, &spec?, &self.today)?;
+        // A single occurrence yields at most one live successor.
+        let identity = recurrence_identity(&next_raw);
+        let already_live = self
+            .tasks
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != abs && !t.done && recurrence_identity(&t.raw) == identity);
+        if already_live {
+            return None;
+        }
+        let parsed = todo::parse_line(&next_raw).ok()?;
+        self.tasks.insert(abs + 1, parsed);
+        Some(abs + 1)
     }
 
     pub fn cycle_priority(&mut self, abs: usize) -> PriorityOutcome {
@@ -866,6 +947,89 @@ mod tests {
         ));
         assert_eq!(store.tasks().len(), 1);
         assert!(store.tasks()[0].done);
+    }
+
+    #[test]
+    fn complete_failed_tags_reason_and_completes() {
+        let mut store = build_store("deploy release +work\n");
+        assert!(matches!(
+            store.complete_failed(0, Some("bank down")),
+            CompleteOutcome::Completed { .. }
+        ));
+        assert_eq!(
+            store.tasks()[0].raw,
+            "x 2026-05-06 2026-05-06 deploy release +work @failed fail:\"bank down\""
+        );
+        assert!(store.tasks()[0].done);
+        assert!(store.tasks()[0].contexts.iter().any(|c| c == "failed"));
+        // One undo reverts the tag, the token, and the completion together.
+        store.undo();
+        assert_eq!(store.tasks()[0].raw, "deploy release +work");
+    }
+
+    #[test]
+    fn complete_failed_without_reason_omits_the_token() {
+        let mut store = build_store("a\n");
+        assert!(matches!(
+            store.complete_failed(0, Some("   ")),
+            CompleteOutcome::Completed { .. }
+        ));
+        assert_eq!(store.tasks()[0].raw, "x 2026-05-06 2026-05-06 a @failed");
+        assert!(!store.tasks()[0].raw.contains("fail:"));
+    }
+
+    #[test]
+    fn complete_failed_annotates_an_already_done_task() {
+        let mut store = build_store("x 2026-05-05 2026-05-01 ship it\n");
+        assert!(matches!(
+            store.complete_failed(0, Some("reverted")),
+            CompleteOutcome::FailedMarked { .. }
+        ));
+        assert!(store.tasks()[0].done);
+        assert_eq!(
+            store.tasks()[0].raw,
+            "x 2026-05-05 2026-05-01 ship it @failed fail:\"reverted\""
+        );
+    }
+
+    #[test]
+    fn complete_failed_successor_drops_the_failure_tags() {
+        let mut store = build_store("Pay rent due:2026-04-15 rec:+1m\n");
+        assert!(matches!(
+            store.complete_failed(0, Some("card declined")),
+            CompleteOutcome::CompletedSpawned { .. }
+        ));
+        assert_eq!(store.tasks().len(), 2);
+        assert!(store.tasks()[0].contexts.iter().any(|c| c == "failed"));
+        assert!(
+            !store.tasks()[1].contexts.iter().any(|c| c == "failed"),
+            "the next occurrence must not inherit @failed"
+        );
+        assert!(
+            !store.tasks()[1].raw.contains("fail:"),
+            "the next occurrence must not inherit fail:"
+        );
+    }
+
+    #[test]
+    fn complete_failed_is_idempotent_on_an_annotated_done_task() {
+        let mut store = build_store("x 2026-05-05 2026-05-01 ship it @failed fail:\"reverted\"\n");
+        assert!(matches!(
+            store.complete_failed(0, Some("reverted")),
+            CompleteOutcome::FailedMarked { .. }
+        ));
+        // No write, so undo has nothing to roll back.
+        assert!(matches!(store.undo(), crate::core::UndoOutcome::Nothing));
+    }
+
+    #[test]
+    fn complete_failed_out_of_range_is_a_no_op() {
+        let mut store = build_store("a\n");
+        assert!(matches!(
+            store.complete_failed(9, Some("x")),
+            CompleteOutcome::OutOfRange
+        ));
+        assert_eq!(store.tasks()[0].raw, "a");
     }
 
     #[test]
