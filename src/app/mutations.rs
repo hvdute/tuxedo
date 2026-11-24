@@ -690,7 +690,10 @@ mod tests {
         let outcome = app.add_from_draft();
         assert_eq!(outcome, crate::app::AddOutcome::Saved);
         assert_eq!(app.tasks().len(), 1);
-        assert!(app.tasks()[0].raw.ends_with("Buy milk"));
+        assert_eq!(
+            app.tasks()[0].raw,
+            "2026-05-06 Buy milk @today myday:2026-05-06"
+        );
         assert_eq!(app.flash_active(), Some("added"));
     }
 
@@ -714,7 +717,10 @@ mod tests {
         assert_eq!(outcome, crate::app::AddOutcome::Saved);
         assert_eq!(app.tasks().len(), 2);
         assert_eq!(app.tasks()[1].projects, vec!["work"]);
-        assert!(app.tasks()[1].raw.ends_with("+work Buy milk"));
+        assert_eq!(
+            app.tasks()[1].raw,
+            "2026-05-06 +work Buy milk @today myday:2026-05-06"
+        );
     }
 
     #[test]

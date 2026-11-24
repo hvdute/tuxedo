@@ -240,7 +240,7 @@ tuxedo ls --json | jq .                              # machine-readable output
 
 | Command | Aliases | Arguments | Description |
 | --- | --- | --- | --- |
-| `add` | `a` | `TEXT...` | Add a task (natural-language dates supported, same as the `n` prompt). |
+| `add` | `a` | `TEXT...` | Add a task (natural-language dates supported, same as the `n` prompt). The task joins today's My Day. |
 | `append` | `app` | `N TEXT...` | Append text to task `N`. |
 | `prepend` | `prep` | `N TEXT...` | Prepend text to task `N`. |
 | `replace` | | `N TEXT...` | Replace task `N` entirely. |
@@ -505,6 +505,12 @@ removes both the `myday:` token and the `@today` context, leaving the line
 byte-identical to before — that also means a manual `@today` you added yourself
 is stripped on toggle-off.
 
+New tasks are already on today's list. The `n` prompt, its natural-language
+rewrite and `tuxedo add` stamp the same `@today myday:<today>` pair on the line
+they create, so a task typed today shows up under `M` without a second press.
+A line typed with an explicit `myday:` keeps that date. The add and the stamp
+are one undo step.
+
 `M` filters the list to today's stamped tasks; `M` again clears it. While it
 is on, the filter sidebar shows `@today` as selected (inserted even when no
 task carries the context yet), so the active view is visible at a glance
@@ -567,7 +573,8 @@ Standard [todo.txt](https://github.com/todotxt/todo.txt) lines:
   the rows via [`hide_keys`](#hiding-keyvalue-tags); the rest are listed in
   the detail pane, above **RAW**
 - `myday:YYYY-MM-DD` — the task is on that day's [My Day](#my-day) list;
-  `m` stamps it with today's date, `M` filters the list to today
+  `m` stamps it with today's date, `M` filters the list to today, and a newly
+  added task is stamped for today automatically
 - `due:` in the `/`-search box also accepts a range, using the same offset
   grammar as `rec:` and `t:`: `due:+1w` matches anything due between today
   and 7 days from now, `due:-3d` matches anything due between 3 days ago and

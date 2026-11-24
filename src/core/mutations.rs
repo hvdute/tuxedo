@@ -6,7 +6,7 @@ use super::outcome::{
 use crate::core::FAILED_CONTEXT;
 use crate::core::outcome::RenameOutcome;
 use crate::recurrence::{self, RecSpec};
-use crate::todo::{self, TagError};
+use crate::todo::{self, TagError, Task};
 
 /// Which sigil a bulk tag add appends: `+project` or `@context`. Lives with
 /// the store mutations so the core and the TUI share one type instead of two
@@ -292,7 +292,8 @@ impl Store {
             crate::inbox::finalize_line(text, &self.today)
         };
         match parsed {
-            Ok(task) => {
+            Ok(mut task) => {
+                self.seed_my_day(&mut task);
                 self.push_history();
                 self.tasks.push(task);
                 match self.persist() {
@@ -303,6 +304,30 @@ impl Store {
                 }
             }
             Err(e) => AddOutcome::Error(StoreError::Parse(e)),
+        }
+    }
+
+    /// Put a brand-new task in today's My Day, the same shape `m` writes on an
+    /// existing task: `@today` plus `myday:<today>`. A line that already
+    /// carries a `myday:` value keeps it — the caller chose that day, or an
+    /// earlier `m` stamped it — and only today's value gets the mirror.
+    fn seed_my_day(&self, task: &mut Task) {
+        match task.myday.as_deref() {
+            Some(stamp) => {
+                if stamp == self.today {
+                    let _ = task.add_context("today");
+                }
+            }
+            None => {
+                // Only an ISO date is a valid stamp; a bad `today` (tests) is
+                // left alone rather than written to the file.
+                if chrono::NaiveDate::parse_from_str(&self.today, "%Y-%m-%d").is_err() {
+                    return;
+                }
+                let _ = task
+                    .add_context("today")
+                    .and_then(|_| task.set_kv("myday", &self.today));
+            }
         }
     }
 
@@ -1096,6 +1121,59 @@ mod tests {
         assert_eq!(store.tasks().len(), 1);
         // No NL pass: "tomorrow" stays literal, no due assigned.
         assert!(store.tasks()[0].due.is_none());
+    }
+
+    #[test]
+    fn add_line_joins_todays_my_day() {
+        let mut store = build_store("");
+        assert!(matches!(
+            store.add_line("Buy milk"),
+            AddOutcome::Added { .. }
+        ));
+        let task = &store.tasks()[0];
+        assert_eq!(task.myday.as_deref(), Some("2026-05-06"));
+        assert!(task.contexts.iter().any(|c| c == "today"));
+        assert!(task.raw.ends_with("Buy milk @today myday:2026-05-06"));
+    }
+
+    #[test]
+    fn add_finalized_joins_todays_my_day() {
+        let mut store = build_store("");
+        store.add_finalized("Buy milk");
+        let task = &store.tasks()[0];
+        assert_eq!(task.myday.as_deref(), Some("2026-05-06"));
+        assert!(task.contexts.iter().any(|c| c == "today"));
+        assert!(task.raw.ends_with("Buy milk @today myday:2026-05-06"));
+    }
+
+    #[test]
+    fn add_keeps_an_explicit_my_day_stamp() {
+        let mut store = build_store("");
+        store.add_finalized("Carried over myday:2026-05-01");
+        let task = &store.tasks()[0];
+        // Another day was chosen explicitly; no mirror for today is added.
+        assert_eq!(task.myday.as_deref(), Some("2026-05-01"));
+        assert!(!task.contexts.iter().any(|c| c == "today"));
+    }
+
+    #[test]
+    fn add_mirrors_an_explicit_todays_stamp_once() {
+        let mut store = build_store("");
+        store.add_finalized("Planned myday:2026-05-06");
+        let task = &store.tasks()[0];
+        assert_eq!(task.myday.as_deref(), Some("2026-05-06"));
+        assert!(task.contexts.iter().any(|c| c == "today"));
+        assert_eq!(task.raw.matches("myday:").count(), 1);
+    }
+
+    #[test]
+    fn adding_to_my_day_is_one_undo_step() {
+        let mut store = build_store("a\n");
+        store.add_line("b");
+        assert_eq!(store.tasks().len(), 2);
+        store.undo();
+        assert_eq!(store.tasks().len(), 1);
+        assert_eq!(store.tasks()[0].raw, "a");
     }
 
     #[test]

@@ -17,6 +17,11 @@ Local development build (not published). Everything below is in `main`.
   written on completion, `@failed` is counted done-inclusive and the `failed`
   context filter reveals completed failures even with show-done off.
   Rebindable as `complete_failed` (`mark_failed` / `fail` are aliases).
+- **New tasks join My Day.** The `n` prompt, its natural-language rewrite and
+  `tuxedo add` stamp `@today` plus `myday:<today>` on the line they create, the
+  same pair `m` writes, so a task created today shows up under `M` without a
+  second keypress. A line typed with an explicit `myday:` keeps that date. Add
+  and stamp are one undo step.
 - **Bulk add context / project.** In visual mode, `c` and `+` apply one
   `@context` / `+project` to every selected task (add-if-missing, never
   removes) as a single undoable step. Tasks that already carry the tag are
