@@ -2,7 +2,8 @@
 
 Source: `main` @ `5924eaa`. Every rule cites `file:line` at that commit; rules
 that exist **only** in code and are absent from `README.md` are marked
-**[code-only]**. `today` = cached ISO date string. Baseline prefs are the
+**[code-only]**. §4.7 is a fork extension added after `5924eaa` (`feat: put new
+tasks in My Day automatically`); its citations are at that commit. `today` = cached ISO date string. Baseline prefs are the
 defaults: `show_done=false`, `show_future=false`, `sort=priority`,
 `hide_unknown_keys=true` (`src/app/prefs.rs:66-76`).
 
@@ -258,6 +259,26 @@ no undo entry (`src/core/mutations.rs:131-135`, test `complete_failed_is_idempot
 | `toggle_complete` twice | toggles off; priority not restored (`src/todo.rs:425-443`) — not a round trip |
 | `mark_done` on a done line | early return, no write (`src/todo.rs:410-412`) |
 
+### 4.7 `add` — new tasks join My Day (fork extension)
+
+`Store::add_with` (`src/core/mutations.rs:276-311`) seeds every newly parsed task
+through `seed_my_day` (`:313-330`) **before** the history snapshot and the insert,
+so add and stamp share one undo entry and one persist (vector 35). Applies to the
+`n` prompt, its natural-language rewrite (`add_finalized`) and `tuxedo add`
+(`add_line`):
+
+- `myday` absent → the §4.1 shape, `@today` appended then `myday:<today>`:
+  `Buy milk` → `2026-05-06 Buy milk @today myday:2026-05-06`.
+- `myday == today`, typed explicitly → `@today` is appended if missing; the stamp
+  keeps its position and duplicate `myday:` tokens are **not** collapsed.
+- any other `myday` value (an older or future day) → the line is stored exactly as
+  typed; no `@today` is added, because the mirror means "today's list".
+- a `today` that is not a valid ISO date (tests only) → no stamp at all.
+- `drain_inbox` bypasses `add_with` and stamps nothing (§7.16).
+
+The creation-date prefix still comes from `inbox::finalize_line`
+(`src/inbox.rs:101-126`), so an explicit creation date is kept.
+
 ## 5. CONCURRENCY
 
 ### 5.1 `reconcile()` — `src/core/external.rs:16-35`
@@ -317,14 +338,16 @@ line after the op; `\n` separates two lines when the op spawns a successor.
 differing sibling is called out inline). `NONE` writes nothing but still reports
 membership.
 
-All 34 vectors were first derived by hand from the cited code, then **executed**
+Vectors 01–34 were first derived by hand from the cited code, then **executed**
 against `5924eaa` through a throwaway harness that drove
 `Store::set_my_day`/`clear_my_day`/`toggle_complete` and
 `filter::list_predicate`. 33 matched as written; vector 09 was wrong by hand and
-is corrected here (a set always appends `@today`, §4.1).
+is corrected here (a set always appends `@today`, §4.1). Vector 35 was added with
+§4.7 and is covered by `add_line_joins_todays_my_day`
+(`src/core/mutations.rs:1127`).
 
 ```kotlin
-enum class Op { NONE, SET_MY_DAY, CLEAR_MY_DAY, TOGGLE_COMPLETE }
+enum class Op { NONE, SET_MY_DAY, CLEAR_MY_DAY, TOGGLE_COMPLETE, ADD }
 data class MyDayCase(val input: String, val today: String, val op: Op,
                      val expectedOutput: String, val isMember: Boolean)
 
@@ -363,6 +386,7 @@ val myDayVectors = listOf(
     MyDayCase("Task MyDay:2026-05-06", "2026-05-06", Op.NONE, "Task MyDay:2026-05-06", false), // 32 key is case-sensitive
     MyDayCase("Buy milk", "2026-05-06", Op.CLEAR_MY_DAY, "Buy milk", false), // 33 clear on a plain line: no-op
     MyDayCase("Task   double   space", "2026-05-06", Op.SET_MY_DAY, "Task   double   space @today myday:2026-05-06", true), // 34 no collapse when myday: absent
+    MyDayCase("Buy milk", "2026-05-06", Op.ADD, "2026-05-06 Buy milk @today myday:2026-05-06", true), // 35 add: stamp + creation date, one undo step
 )
 ```
 
@@ -412,3 +436,8 @@ val myDayVectors = listOf(
 15. **Two `myday:` tokens are legal input but the setter collapses them**
     (`src/todo.rs:564-578`), and read order decides the winner (vector 08), so a
     token written by another tool can be silently ignored.
+16. **Inbox captures do not join My Day.** `drain_inbox` extends `self.tasks`
+    directly (`src/core/external.rs:122`), bypassing `add_with`, so a phone or
+    shell capture is stored without `myday:` while `tuxedo add` stamps one.
+    Safe option: run `seed_my_day` over every drained task if a capture counts
+    as a task created today.
