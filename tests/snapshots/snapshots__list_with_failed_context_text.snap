@@ -2,7 +2,7 @@
 source: tests/snapshots.rs
 expression: buffer_to_text(&buf)
 ---
- FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot.txt  •  1 task DETAIL                           
+ FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot-mutating.txt   DETAIL                           
                                                                                                     
  PROJECTS                  (1)  NO PRIORITY  ───────────────────── priority                         
    tag with +project        1 ▸     ship report @home              created   —                      

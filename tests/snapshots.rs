@@ -37,6 +37,12 @@ const ROWS: u16 = 32;
 /// machines. The file is never actually written; `App::new` only stores it.
 const FIXTURE_PATH: &str = "/tmp/tuxedo-snapshot.txt";
 
+/// Fixture for the one snapshot test that mutates the store. `FIXTURE_PATH` is
+/// written by every test that seeds a scene, in parallel, and `App::new` never
+/// reads it; a test that *persists* through the store must not share the file,
+/// or a concurrent seed turns its write into a `Reconcile::Reloaded` abort.
+const FIXTURE_MUTATING_PATH: &str = "/tmp/tuxedo-snapshot-mutating.txt";
+
 /// Config-file path for the settings-overlay fixture. Hard-coded for the
 /// same reason as `FIXTURE_PATH`: `Config::path()` resolves `$HOME` at
 /// runtime, which would otherwise bake the author's home directory into
@@ -255,9 +261,9 @@ fn list_with_failed_context() {
     // `@failed` is written on completion, so the sidebar must keep showing the
     // row even though the done row itself is hidden by default.
     let raw = "deploy release +work\nship report @home\n";
-    std::fs::write(FIXTURE_PATH, raw).expect("seed fixture file");
+    std::fs::write(FIXTURE_MUTATING_PATH, raw).expect("seed fixture file");
     let mut app = App::new(
-        PathBuf::from(FIXTURE_PATH),
+        PathBuf::from(FIXTURE_MUTATING_PATH),
         raw.to_string(),
         "2026-05-06".to_string(),
         Config::default(),
