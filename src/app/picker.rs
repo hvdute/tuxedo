@@ -27,10 +27,7 @@ impl App {
     }
 
     pub fn enter_pick_context(&mut self) {
-        let mut rows = self.picker_rows(|t| &t.contexts);
-        // `@failed` sits on completed rows, which the live tally skips.
-        filter::ensure_failed_row(self.filter_source(), &mut rows);
-        let all: Vec<String> = rows.into_iter().map(|(name, _)| name).collect();
+        let all = self.picker_contexts();
         if all.is_empty() {
             self.flash("no contexts");
             return;
@@ -47,6 +44,15 @@ impl App {
         self.mode = Mode::PickContext;
         self.recompute_visible();
         self.flash_pick_context();
+    }
+
+    /// Context choices in sidebar order, including the done-only `@failed`
+    /// row. Opening, cycling, and reporting picker position must all use this
+    /// same list; otherwise `j`/`k` silently skips failed tasks.
+    fn picker_contexts(&self) -> Vec<String> {
+        let mut rows = self.picker_rows(|t| &t.contexts);
+        filter::ensure_failed_row(self.filter_source(), &mut rows);
+        rows.into_iter().map(|(name, _)| name).collect()
     }
 
     /// Project/context choices for the active view, in sidebar order.
@@ -153,7 +159,7 @@ impl App {
                 self.flash_pick_project();
             }
             Mode::PickContext => {
-                let all = self.picker_values(|t| &t.contexts);
+                let all = self.picker_contexts();
                 if all.is_empty() {
                     return;
                 }
@@ -190,7 +196,7 @@ impl App {
     }
 
     fn flash_pick_context(&mut self) {
-        let all = self.picker_values(|t| &t.contexts);
+        let all = self.picker_contexts();
         if let Some(cur) = self.filter.context.clone() {
             let pos = position_of(&all, &cur);
             self.flash(format!("@{}  ({}/{})", cur, pos + 1, all.len()));
@@ -363,6 +369,39 @@ mod tests {
         assert_eq!(app.filter().search, "dup");
         app.pick_step(false); // back-wrap to "c"
         assert_eq!(app.flash_active(), Some("c  (3/3)"));
+    }
+
+    #[test]
+    fn context_picker_steps_through_done_only_failed_context() {
+        let mut app =
+            build_app("live @home\nx 2026-05-05 2026-05-01 failed @failed fail:\"why\"\n");
+
+        app.enter_pick_context();
+        assert_eq!(app.mode, Mode::PickContext);
+        assert_eq!(app.filter.context.as_deref(), Some("home"));
+        assert_eq!(app.flash_active(), Some("@home  (2/2)"));
+
+        app.pick_step(true);
+        assert_eq!(app.filter.context.as_deref(), Some("failed"));
+        assert_eq!(app.flash_active(), Some("@failed  (1/2)"));
+        assert_eq!(app.visible_indices().len(), 1);
+        assert!(app.tasks()[app.visible_indices()[0]].done);
+
+        app.pick_step(true);
+        assert_eq!(app.filter.context.as_deref(), Some("home"));
+        app.pick_step(false);
+        assert_eq!(app.filter.context.as_deref(), Some("failed"));
+    }
+
+    #[test]
+    fn context_picker_reports_failed_when_it_is_the_only_context() {
+        let mut app = build_app("x 2026-05-05 2026-05-01 failed @failed\n");
+
+        app.enter_pick_context();
+        assert_eq!(app.mode, Mode::PickContext);
+        assert_eq!(app.filter.context.as_deref(), Some("failed"));
+        assert_eq!(app.flash_active(), Some("@failed  (1/1)"));
+        assert_eq!(app.visible_indices().len(), 1);
     }
 
     #[test]
