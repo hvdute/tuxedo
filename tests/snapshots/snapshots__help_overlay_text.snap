@@ -11,7 +11,7 @@ expression: buffer_to_text(&buf)
    +h│                                                S                 cycle sort            │     
    +l│  EDITING                                       v                 multi-select, c/+ tags│     
    +p│    n                 new task                  l                 list view             │     
-   +t│    e / i             edit (normal / insert)    a                 archive view · filter │     
+   +t│    e / i / E         dialog / editor           a                 archive view · filter │     
      │    r                 reschedule task           A                 archive completed     │rd   
  CONT│    x / X             complete / mark failed    H                 show done in list     │     
    @e│    dd                delete task               F                 show future in list   │     

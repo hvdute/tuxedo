@@ -33,6 +33,11 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::BeginEditInsert,
     },
     PaletteEntry {
+        label: "edit current task in external editor",
+        keys: "E",
+        action: Action::EditTaskInEditor,
+    },
+    PaletteEntry {
         label: "toggle complete",
         keys: "x",
         action: Action::ToggleComplete,
@@ -541,6 +546,7 @@ mod tests {
             Action::BeginAdd,
             Action::BeginEdit,
             Action::BeginEditInsert,
+            Action::EditTaskInEditor,
             Action::ToggleComplete,
             Action::CompleteFailed,
             Action::Delete,

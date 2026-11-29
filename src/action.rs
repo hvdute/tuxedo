@@ -16,6 +16,8 @@ pub enum Action {
     BeginEdit,
     /// Edit the current task starting in Insert mode (`i`).
     BeginEditInsert,
+    /// Open todo.txt at the current task in the external editor (`E`).
+    EditTaskInEditor,
     ToggleComplete,
     /// `X` — prompt for an optional failure reason, then annotate the task
     /// with `@failed` + `fail:"…"` and complete it.
@@ -84,6 +86,7 @@ impl Action {
             "begin_add" | "add" => Some(Self::BeginAdd),
             "begin_edit" | "edit" => Some(Self::BeginEdit),
             "begin_edit_insert" | "edit_insert" => Some(Self::BeginEditInsert),
+            "edit_task_in_editor" | "edit_in_editor" => Some(Self::EditTaskInEditor),
             "toggle_complete" => Some(Self::ToggleComplete),
             "complete_failed" | "mark_failed" | "fail" => Some(Self::CompleteFailed),
             "delete" => Some(Self::Delete),
@@ -245,6 +248,18 @@ mod tests {
         assert_eq!(
             Action::from_keybind_name("mark_failed"),
             Some(Action::CompleteFailed)
+        );
+    }
+
+    #[test]
+    fn edit_task_in_editor_is_rebindable() {
+        assert_eq!(
+            Action::from_keybind_name("edit_task_in_editor"),
+            Some(Action::EditTaskInEditor)
+        );
+        assert_eq!(
+            Action::from_keybind_name("edit-in-editor"),
+            Some(Action::EditTaskInEditor)
         );
     }
 
