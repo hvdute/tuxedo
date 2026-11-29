@@ -49,6 +49,15 @@ const FIXTURE_MUTATING_PATH: &str = "/tmp/tuxedo-snapshot-mutating.txt";
 /// the snapshot and break on any other machine (CI included).
 const FIXTURE_CONFIG_PATH: &str = "/tmp/tuxedo-snapshot.toml";
 
+/// Keep snapshot bytes stable while preserving the width of a development
+/// version. Only the embedded commit hash changes between local builds.
+fn stabilize_version(text: String) -> String {
+    text.replace(
+        tuxedo::version::VERSION,
+        &format!("{}-dev-0000000", tuxedo::version::BASE_VERSION),
+    )
+}
+
 fn make_app() -> App {
     // Seed the fixture file on disk so any snapshot test that exercises a
     // mutation (which calls `check_external_changes` and compares disk vs
@@ -88,7 +97,7 @@ fn buffer_to_text(buf: &Buffer) -> String {
         }
         out.push('\n');
     }
-    out
+    stabilize_version(out)
 }
 
 /// Flatten a buffer to text with inline style tags. Adjacent cells sharing
@@ -125,7 +134,7 @@ fn buffer_to_styled(buf: &Buffer) -> String {
         }
         out.push('\n');
     }
-    out
+    stabilize_version(out)
 }
 
 #[derive(Clone, PartialEq, Eq)]

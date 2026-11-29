@@ -149,6 +149,11 @@ cargo build --release
 
 Requires the Rust 2024 edition (recent stable toolchain).
 
+Local builds include a development suffix, for example
+`tuxedo 2026.8.1-dev-8186fca`. The full build version appears in Settings
+(`,`); the status line keeps the short package version. Official release builds
+omit the suffix.
+
 ## Usage
 
 `tuxedo` is two things in one binary: an interactive TUI, and a one-shot

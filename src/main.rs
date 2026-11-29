@@ -39,7 +39,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Some("--version") | Some("-V") => {
-            println!("tuxedo {}", env!("CARGO_PKG_VERSION"));
+            println!("tuxedo {}", tuxedo::version::VERSION);
             return Ok(());
         }
         Some("update") => {

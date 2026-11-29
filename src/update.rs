@@ -51,7 +51,7 @@ pub fn run() -> io::Result<()> {
         .as_deref()
         .map(detect_kind)
         .unwrap_or(InstallKind::Unknown);
-    let current = env!("CARGO_PKG_VERSION");
+    let current = crate::version::VERSION;
     println!("tuxedo {current}");
     if let Some(p) = &exe {
         println!("installed at: {}", p.display());
@@ -158,6 +158,7 @@ fn check_for_update() -> Option<String> {
 }
 
 fn fetch_latest_body() -> Option<String> {
+    let user_agent = format!("tuxedo/{}", crate::version::VERSION);
     let out = Command::new("curl")
         .args([
             "-fsSL",
@@ -166,7 +167,7 @@ fn fetch_latest_body() -> Option<String> {
             "-H",
             "Accept: application/vnd.github+json",
             "-A",
-            concat!("tuxedo/", env!("CARGO_PKG_VERSION")),
+            &user_agent,
             RELEASE_URL,
         ])
         .output()

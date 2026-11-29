@@ -8,6 +8,9 @@ expression: buffer_to_text(&buf)
    todo file                   /tmp/tuxedo-snapshot.txt                                             
    config file                 /tmp/tuxedo-snapshot.toml                                            
                                                                                                     
+ VERSION                                                                                            
+   build                       2026.8.1-dev-0000000                                                 
+                                                                                                    
  DISPLAY                                                                                            
    theme                       Muted Slate ▾  (T to cycle)                                          
    density                     compact ▾  (D to cycle)                                              
@@ -25,9 +28,6 @@ expression: buffer_to_text(&buf)
                                                                                                     
  KEYBINDINGS                                                                                        
                                press ? for the full list                                            
-                                                                                                    
-                                                                                                    
-                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

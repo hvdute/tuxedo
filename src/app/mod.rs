@@ -127,7 +127,7 @@ pub struct App {
     visible_groups: Vec<crate::app::visibility::GroupKey>,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
-    /// e.g. in tests). The UI compares this against `CARGO_PKG_VERSION` to
+    /// e.g. in tests). The UI compares this against `version::BASE_VERSION` to
     /// decide whether to surface an "update available" hint.
     pub(crate) latest_version: Option<String>,
     /// Receiver for the background update check. Drained each tick; cleared
@@ -342,7 +342,7 @@ impl App {
     /// draw an "update available" hint.
     pub fn update_available(&self) -> Option<&str> {
         let latest = self.latest_version.as_deref()?;
-        if crate::update::is_newer(latest, env!("CARGO_PKG_VERSION")) {
+        if crate::update::is_newer(latest, crate::version::BASE_VERSION) {
             Some(latest)
         } else {
             None
