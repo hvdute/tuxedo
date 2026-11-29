@@ -25,7 +25,7 @@ const EDITING: Section = (
     "EDITING",
     &[
         ("n", "new task"),
-        ("e / i", "edit (normal / insert)"),
+        ("e / i / E", "dialog / editor"),
         ("r", "reschedule task"),
         ("x", "toggle complete"),
         ("dd", "delete task"),

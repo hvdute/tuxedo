@@ -299,6 +299,7 @@ half_page_up   = "Ctrl-u"
 begin_add            = "n"
 begin_edit           = "e"
 begin_edit_insert    = "i"
+edit_task_in_editor  = "E"
 toggle_complete      = "x"
 delete               = "dd"
 reschedule           = "r"
@@ -394,6 +395,7 @@ chord here is ignored rather than bound to a key that could never fire.
 | `n` | add task |
 | `e` | edit current task in Normal mode (see [Edit dialog](#edit-dialog)) |
 | `i` | edit current task in Insert mode (see [Edit dialog](#edit-dialog)) |
+| `E` | open `todo.txt` at the current task in `$VISUAL` / `$EDITOR` (Neovim by default) |
 | `x` | toggle complete |
 | `dd` | delete task |
 | `p` | cycle priority A → B → C → · |

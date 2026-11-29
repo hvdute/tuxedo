@@ -409,6 +409,16 @@ impl App {
         self.queue_editor_path(target.path);
     }
 
+    /// Open the current todo.txt task at its file line in the external editor.
+    /// Archive rows are excluded because they live in done.txt, not todo.txt.
+    pub fn edit_current_task_in_editor(&mut self) {
+        if let Some(abs) = self.cur_task_index_in_tasks()
+            && let Some(line) = self.store.task_line_number(abs)
+        {
+            self.queue_editor_path_at(self.file_path.clone(), line);
+        }
+    }
+
     pub fn undo(&mut self) {
         match self.store.undo() {
             UndoOutcome::Undone => {
@@ -559,6 +569,40 @@ mod tests {
     }
 
     #[test]
+    fn edit_current_task_in_editor_uses_sorted_tasks_real_file_line() {
+        let mut app = build_app("(B) first\n\n(A) second\n");
+        // Priority sort shows task index 1 first, but its file line is 3.
+        assert_eq!(app.visible_indices(), &[1, 0]);
+
+        app.edit_current_task_in_editor();
+
+        assert_eq!(
+            app.take_pending_editor_target(),
+            Some(crate::app::EditorTarget {
+                path: app.file_path.clone(),
+                line: Some(3),
+            })
+        );
+    }
+
+    #[test]
+    fn edit_current_task_in_editor_follows_filtered_task_index() {
+        let mut app = build_app("hidden\n\ncurrent +work\nother\n");
+        app.set_project_filter(Some("work".into()));
+        assert_eq!(app.cur_abs(), Some(1));
+
+        app.edit_current_task_in_editor();
+
+        assert_eq!(
+            app.take_pending_editor_target(),
+            Some(crate::app::EditorTarget {
+                path: app.file_path.clone(),
+                line: Some(3),
+            })
+        );
+    }
+
+    #[test]
     fn create_or_open_note_appends_link_creates_file_and_queues_editor() {
         let dir = test_path().with_extension("notes");
         let cfg = Config {
@@ -575,7 +619,13 @@ mod tests {
             "task should get stable generated note token: {raw}"
         );
         let expected = dir.join("projects/tuxedo-tasks/write-pr-summary.md");
-        assert_eq!(app.take_pending_editor_path(), Some(expected.clone()));
+        assert_eq!(
+            app.take_pending_editor_target(),
+            Some(crate::app::EditorTarget {
+                path: expected.clone(),
+                line: None,
+            })
+        );
         let body = std::fs::read_to_string(expected).expect("created note exists");
         assert!(body.starts_with("# Write PR summary\n"));
         assert!(body.contains("## My notes\n\n"));
@@ -594,7 +644,7 @@ mod tests {
 
         assert_eq!(app.tasks()[0].raw, "Write PR summary +work @desk");
         assert_eq!(app.flash_active(), Some("no note; press O to create"));
-        assert!(app.take_pending_editor_path().is_none());
+        assert!(app.take_pending_editor_target().is_none());
         assert!(!dir.exists());
     }
 
@@ -614,7 +664,13 @@ mod tests {
         app.open_note_for_current();
 
         assert_eq!(app.tasks()[0].raw, raw.trim());
-        assert_eq!(app.take_pending_editor_path(), Some(note));
+        assert_eq!(
+            app.take_pending_editor_target(),
+            Some(crate::app::EditorTarget {
+                path: note,
+                line: None,
+            })
+        );
     }
 
     #[test]

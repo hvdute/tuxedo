@@ -16,6 +16,8 @@ pub enum Action {
     BeginEdit,
     /// Edit the current task starting in Insert mode (`i`).
     BeginEditInsert,
+    /// Open todo.txt at the current task in the external editor (`E`).
+    EditTaskInEditor,
     ToggleComplete,
     Delete,
     Reschedule,
@@ -81,6 +83,7 @@ impl Action {
             "begin_add" | "add" => Some(Self::BeginAdd),
             "begin_edit" | "edit" => Some(Self::BeginEdit),
             "begin_edit_insert" | "edit_insert" => Some(Self::BeginEditInsert),
+            "edit_task_in_editor" | "edit_in_editor" => Some(Self::EditTaskInEditor),
             "toggle_complete" => Some(Self::ToggleComplete),
             "delete" => Some(Self::Delete),
             "reschedule" => Some(Self::Reschedule),
@@ -229,6 +232,18 @@ mod tests {
         assert_eq!(
             Action::from_keybind_name("create_note"),
             Some(Action::CreateOrOpenNote)
+        );
+    }
+
+    #[test]
+    fn edit_task_in_editor_is_rebindable() {
+        assert_eq!(
+            Action::from_keybind_name("edit_task_in_editor"),
+            Some(Action::EditTaskInEditor)
+        );
+        assert_eq!(
+            Action::from_keybind_name("edit-in-editor"),
+            Some(Action::EditTaskInEditor)
         );
     }
 

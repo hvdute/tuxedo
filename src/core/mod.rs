@@ -113,6 +113,17 @@ impl Store {
         self.tasks.get(abs).map(|t| t.raw.clone())
     }
 
+    /// 1-based line of a task in the last file snapshot. Blank lines are not
+    /// tasks, but still occupy a line in the file opened by an external editor.
+    pub fn task_line_number(&self, index: usize) -> Option<usize> {
+        self.last_disk
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| todo::parse_line(line).is_ok())
+            .nth(index)
+            .map(|(line, _)| line + 1)
+    }
+
     /// True when at least one live task is marked done.
     pub fn has_completed(&self) -> bool {
         self.tasks.iter().any(|t| t.done)

@@ -51,6 +51,14 @@ pub use types::{
 };
 pub use visibility::GroupKey;
 
+/// File and optional 1-based line to open in the user's editor after the
+/// TUI temporarily restores the terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorTarget {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeekStart {
     Sunday,
@@ -158,9 +166,9 @@ pub struct App {
     /// Base directory used by note actions. Relative `note:<path>` tokens are
     /// resolved under this directory, and generated notes are created below it.
     pub(crate) notes_dir: PathBuf,
-    /// Path queued for opening in the user's editor after the TUI temporarily
-    /// restores the terminal. Set by OpenNote and drained by the run loop.
-    pending_editor_path: Option<PathBuf>,
+    /// Target queued for opening in the user's editor after the TUI temporarily
+    /// restores the terminal. Set by note actions and `E`, drained by the run loop.
+    pending_editor_target: Option<EditorTarget>,
     /// Theme index captured when the theme picker opened, so cancel
     /// can restore it.
     theme_pick_orig: usize,
@@ -231,7 +239,7 @@ impl App {
             view_scroll: [Cell::new(0), Cell::new(0)],
             share: None,
             notes_dir: note_dir,
-            pending_editor_path: None,
+            pending_editor_target: None,
             theme_pick_orig: 0,
             week_start: WeekStart::Sunday,
         };
@@ -464,15 +472,22 @@ impl App {
     }
 
     pub fn queue_editor_path(&mut self, path: PathBuf) {
-        self.pending_editor_path = Some(path);
+        self.pending_editor_target = Some(EditorTarget { path, line: None });
+    }
+
+    pub fn queue_editor_path_at(&mut self, path: PathBuf, line: usize) {
+        self.pending_editor_target = Some(EditorTarget {
+            path,
+            line: Some(line),
+        });
     }
 
     pub fn notes_dir(&self) -> &PathBuf {
         &self.notes_dir
     }
 
-    pub fn take_pending_editor_path(&mut self) -> Option<PathBuf> {
-        self.pending_editor_path.take()
+    pub fn take_pending_editor_target(&mut self) -> Option<EditorTarget> {
+        self.pending_editor_target.take()
     }
 
     /// True when at least one task is marked done. Used by the binary to

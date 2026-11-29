@@ -229,8 +229,8 @@ fn run(
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(app, key, keybinds);
-                    if let Some(path) = app.take_pending_editor_path() {
-                        open_path_in_editor(&path)?;
+                    if let Some(target) = app.take_pending_editor_target() {
+                        open_path_in_editor(&target.path, target.line)?;
                         terminal.clear()?;
                     }
                     dirty = true;
@@ -295,13 +295,12 @@ fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
     }
 }
 
-fn open_path_in_editor(path: &std::path::Path) -> Result<()> {
+fn open_path_in_editor(path: &std::path::Path, line: Option<usize>) -> Result<()> {
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| "nvim".to_string());
     ratatui::restore();
-    let status = std::process::Command::new(&editor)
-        .arg(path)
+    let status = editor_command(&editor, path, line)
         .status()
         .with_context(|| format!("failed to launch editor `{editor}`"));
     ratatui::crossterm::terminal::enable_raw_mode()?;
@@ -313,6 +312,20 @@ fn open_path_in_editor(path: &std::path::Path) -> Result<()> {
         Ok(_) => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+fn editor_command(
+    editor: &str,
+    path: &std::path::Path,
+    line: Option<usize>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(editor);
+    // Vim and Neovim both jump to a 1-based line with +N before the filename.
+    if let Some(line) = line {
+        command.arg(format!("+{line}"));
+    }
+    command.arg(path);
+    command
 }
 
 fn next_timeout(app: &App) -> Duration {
@@ -1045,6 +1058,7 @@ fn resolve_normal_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) -> O
         KeyCode::Char('l') => Action::GoList,
         KeyCode::Char('e') => Action::BeginEdit,
         KeyCode::Char('i') => Action::BeginEditInsert,
+        KeyCode::Char('E') => Action::EditTaskInEditor,
         KeyCode::Char('o') => Action::OpenNote,
         KeyCode::Char('O') => Action::CreateOrOpenNote,
         KeyCode::Char('x') => Action::ToggleComplete,
@@ -1135,6 +1149,7 @@ fn apply_action(app: &mut App, action: Action) {
             Action::BeginAdd
             | Action::BeginEdit
             | Action::BeginEditInsert
+            | Action::EditTaskInEditor
             | Action::CyclePriority
             | Action::MoveTaskDown
             | Action::MoveTaskUp
@@ -1339,6 +1354,7 @@ fn apply_action(app: &mut App, action: Action) {
         Action::CopyBody => copy_current_task(app, true),
         Action::OpenNote => app.open_note_for_current(),
         Action::CreateOrOpenNote => app.create_or_open_note_for_current(),
+        Action::EditTaskInEditor => app.edit_current_task_in_editor(),
         Action::OpenShare => match app.ensure_share_started() {
             Ok(_) => {
                 app.mode = Mode::Share;
@@ -1650,6 +1666,24 @@ mod tests {
     }
 
     #[test]
+    fn editor_command_jumps_to_line_before_opening_file() {
+        let path = std::path::Path::new("/tmp/todo.txt");
+        let command = editor_command("nvim", path, Some(12));
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["+12", "/tmp/todo.txt"]);
+
+        let command = editor_command("nvim", path, None);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["/tmp/todo.txt"]);
+    }
+
+    #[test]
     fn plain_keys_resolve_to_their_actions() {
         let mut app = build_app();
         assert_eq!(resolve(&mut app, key('q')), Some(Action::Quit));
@@ -1659,9 +1693,26 @@ mod tests {
         assert_eq!(resolve(&mut app, key('?')), Some(Action::OpenHelp));
         assert_eq!(resolve(&mut app, ctrl('d')), Some(Action::HalfPageDown),);
         assert_eq!(resolve(&mut app, key('n')), Some(Action::BeginAdd),);
+        assert_eq!(resolve(&mut app, key('E')), Some(Action::EditTaskInEditor));
         assert_eq!(resolve(&mut app, key('a')), Some(Action::ToggleArchiveView),);
         assert_eq!(resolve(&mut app, key('A')), Some(Action::ArchiveCompleted),);
         assert_eq!(resolve(&mut app, key('S')), Some(Action::CycleSort),);
+    }
+
+    #[test]
+    fn capital_e_queues_current_task_file_and_line() {
+        let mut app = build_app();
+        app.cursor = 1;
+
+        apply_action(&mut app, Action::EditTaskInEditor);
+
+        assert_eq!(
+            app.take_pending_editor_target(),
+            Some(tuxedo::app::EditorTarget {
+                path: app.file_path.clone(),
+                line: Some(2),
+            })
+        );
     }
 
     #[test]
@@ -2298,12 +2349,18 @@ mod tests {
     fn archive_mutations_flash_readonly() {
         let mut app = build_app_with_archive("a\n", Some("x 2026-05-02 2026-04-02 done one\n"));
         app.set_view(View::Archive);
-        apply_action(&mut app, Action::BeginEdit);
-        assert_eq!(app.flash_active(), Some("read-only in archive"));
-        apply_action(&mut app, Action::CyclePriority);
-        assert_eq!(app.flash_active(), Some("read-only in archive"));
-        apply_action(&mut app, Action::MoveTaskDown);
-        assert_eq!(app.flash_active(), Some("read-only in archive"));
+        for action in [
+            Action::BeginEdit,
+            Action::BeginEditInsert,
+            Action::EditTaskInEditor,
+            Action::CyclePriority,
+            Action::MoveTaskDown,
+            Action::MoveTaskUp,
+        ] {
+            apply_action(&mut app, action);
+            assert_eq!(app.flash_active(), Some("read-only in archive"));
+        }
+        assert!(app.take_pending_editor_target().is_none());
         assert!(app.archive().tasks()[0].done);
     }
 

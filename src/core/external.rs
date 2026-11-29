@@ -157,6 +157,19 @@ mod tests {
     use crate::core::test_support::{build_store, test_path};
 
     #[test]
+    fn task_line_number_counts_blank_lines_and_whitespace() {
+        let path = test_path();
+        let body = "first\n\n  \nsecond\n\t\nthird\n";
+        std::fs::write(&path, body).unwrap();
+        let store = Store::open_sync(path, body.into(), "2026-05-06".into());
+
+        assert_eq!(store.task_line_number(0), Some(1));
+        assert_eq!(store.task_line_number(1), Some(4));
+        assert_eq!(store.task_line_number(2), Some(6));
+        assert_eq!(store.task_line_number(3), None);
+    }
+
+    #[test]
     fn external_edit_reloads_and_aborts_mutation() {
         let path = test_path();
         std::fs::write(&path, "(A) 2026-05-01 a\n").unwrap();
