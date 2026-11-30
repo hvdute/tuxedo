@@ -61,6 +61,9 @@ Local development build (not published). Everything below is in `main`.
 
 ### Fixed
 
+- **Long failure reasons wrap in the mark-failed prompt.** The prompt grows
+  with the wrapped reason and scrolls to keep the cursor visible, instead of
+  clipping the tail at the dialog's right edge.
 - **Symlinked files are written through, not replaced.** `todo.txt`,
   `done.txt` and `config.toml` deployed from a dotfiles repo or notes vault
   now keep their symlink: the writer resolves the link and does its atomic

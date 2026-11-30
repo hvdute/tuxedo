@@ -371,6 +371,19 @@ fn fail_reason_prompt() {
 }
 
 #[test]
+fn fail_reason_prompt_wrapped() {
+    // The reason is wider than the prompt, so it must wrap onto continuation
+    // rows with the cursor after the final word instead of clipping.
+    let mut app = make_app();
+    app.mode = Mode::PromptFailReason;
+    app.draft_set_insert(
+        "card declined because the bank rejected the charge during the nightly retry window"
+            .to_string(),
+    );
+    snapshot_app("fail_reason_prompt_wrapped", &app);
+}
+
+#[test]
 fn settings_overlay() {
     let mut app = make_app();
     app.mode = Mode::Settings;
