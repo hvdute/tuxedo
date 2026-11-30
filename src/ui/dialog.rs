@@ -418,6 +418,265 @@ fn preview_line<'a>(app: &App) -> Line<'a> {
     Line::from(spans).style(Style::default().bg(theme.panel))
 }
 
+/// Width of the `  ✗ ` prefix on the mark-failed prompt. Continuation rows
+/// start at this column so a wrapped reason stays aligned under its first
+/// line instead of running under the border.
+const FAIL_PREFIX_W: u16 = 4;
+
+/// Compute the prompt height for the current mode. Every prompt is one input
+/// row tall except MARK FAILED, which grows with its wrapped reason (up to the
+/// available screen height).
+pub fn prompt_height(app: &App, width: u16, available_height: u16, min_height: u16) -> u16 {
+    if app.mode != Mode::PromptFailReason {
+        return min_height;
+    }
+    let content_w = width.saturating_sub(2 + FAIL_PREFIX_W).max(1);
+    let wrap_w = prompt_wrap_width(content_w, app.draft.cursor() >= app.draft.text().len());
+    let rows = wrap_ranges(app.draft.text(), wrap_w).len();
+    let wanted = (rows as u16).saturating_add(2).max(min_height);
+    wanted.min(available_height.saturating_sub(2).max(3))
+}
+
+/// Wrapping capacity for the reason, leaving one column for the block cursor
+/// when it sits after the last character. Without that reserve a row that fills
+/// the dialog exactly would clip the cursor.
+fn prompt_wrap_width(width: u16, cursor_at_end: bool) -> usize {
+    let width = usize::from(width.max(1));
+    if cursor_at_end {
+        width.saturating_sub(1).max(1)
+    } else {
+        width
+    }
+}
+
+/// Split `text` into visual rows no wider than `width` display columns. Rows
+/// keep the spaces between words but drop the whitespace at a wrap point, so
+/// a continuation starts flush with the reason text. A word longer than the
+/// row is broken on a character boundary rather than overflowing.
+fn wrap_ranges(text: &str, width: usize) -> Vec<std::ops::Range<usize>> {
+    let width = width.max(1);
+    let mut ranges = Vec::new();
+    let mut line: Option<std::ops::Range<usize>> = None;
+    let mut line_width = 0usize;
+    let mut i = 0usize;
+
+    while i < text.len() {
+        let ws_start = i;
+        while i < text.len() {
+            let c = text[i..].chars().next().unwrap_or(' ');
+            if !c.is_whitespace() {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        let ws_end = i;
+        let word_start = i;
+        while i < text.len() {
+            let c = text[i..].chars().next().unwrap_or(' ');
+            if c.is_whitespace() {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        let word_end = i;
+        if word_start == word_end {
+            continue;
+        }
+
+        let gap_w = text_width(&text[ws_start..ws_end]);
+        let word_w = text_width(&text[word_start..word_end]);
+        match &mut line {
+            None if word_w <= width => {
+                line = Some(word_start..word_end);
+                line_width = word_w;
+            }
+            None => {
+                let (last, last_w) =
+                    split_long_word(&mut ranges, text, word_start..word_end, width);
+                line = Some(last);
+                line_width = last_w;
+            }
+            Some(current) if word_w <= width && line_width + gap_w + word_w <= width => {
+                current.end = word_end;
+                line_width += gap_w + word_w;
+            }
+            Some(current) => {
+                ranges.push(current.clone());
+                if word_w <= width {
+                    *current = word_start..word_end;
+                    line_width = word_w;
+                } else {
+                    let (last, last_w) =
+                        split_long_word(&mut ranges, text, word_start..word_end, width);
+                    *current = last;
+                    line_width = last_w;
+                }
+            }
+        }
+    }
+
+    if let Some(line) = line {
+        ranges.push(line);
+    }
+    if ranges.is_empty() {
+        ranges.push(0..0);
+    }
+    ranges
+}
+
+/// Push every full-width chunk of an over-long word, returning the final
+/// partial chunk for the caller to keep as the current line.
+fn split_long_word(
+    ranges: &mut Vec<std::ops::Range<usize>>,
+    text: &str,
+    word: std::ops::Range<usize>,
+    width: usize,
+) -> (std::ops::Range<usize>, usize) {
+    let mut chunk_start = word.start;
+    let mut chunk_width = 0usize;
+    for (offset, c) in text[word.clone()].char_indices() {
+        let at = word.start + offset;
+        let w = char_width(c);
+        if chunk_width + w > width && at > chunk_start {
+            ranges.push(chunk_start..at);
+            chunk_start = at;
+            chunk_width = 0;
+        }
+        chunk_width += w;
+    }
+    (chunk_start..word.end, chunk_width)
+}
+
+fn text_width(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
+fn char_width(c: char) -> usize {
+    Span::raw(c.to_string()).width()
+}
+
+/// Visual row holding the cursor. A cursor parked in the whitespace dropped
+/// at a wrap belongs to the next row, matching where the next typed character
+/// will land.
+fn cursor_row(ranges: &[std::ops::Range<usize>], text_len: usize, cursor: usize) -> usize {
+    if cursor >= text_len {
+        return ranges.len().saturating_sub(1);
+    }
+    ranges
+        .iter()
+        .position(|range| cursor < range.end)
+        .unwrap_or_else(|| ranges.len().saturating_sub(1))
+}
+
+/// Styled spans for one wrapped row, inverting the glyph under the cursor (or
+/// appending a block when the cursor sits at the end of the draft).
+fn prompt_line_spans<'a>(
+    text: &'a str,
+    cursor: usize,
+    range: std::ops::Range<usize>,
+    fg: Color,
+    bg: Color,
+    last: bool,
+) -> Vec<Span<'a>> {
+    let normal = Style::default().fg(fg);
+    let inverted = Style::default().fg(bg).bg(fg);
+    let start = range.start.min(text.len());
+    let end = range.end.min(text.len());
+    let cursor = cursor.min(text.len());
+    let mut spans = Vec::new();
+
+    if cursor <= start {
+        if start < end {
+            let next = next_boundary(text, start);
+            spans.push(Span::styled(&text[start..next], inverted));
+            if next < end {
+                spans.push(Span::styled(&text[next..end], normal));
+            }
+        }
+    } else if cursor < end {
+        if start < cursor {
+            spans.push(Span::styled(&text[start..cursor], normal));
+        }
+        let next = next_boundary(text, cursor);
+        spans.push(Span::styled(&text[cursor..next], inverted));
+        if next < end {
+            spans.push(Span::styled(&text[next..end], normal));
+        }
+    } else if start < end {
+        spans.push(Span::styled(&text[start..end], normal));
+    }
+
+    if cursor == text.len() && last {
+        spans.push(Span::styled("█", normal));
+    }
+    spans
+}
+
+fn wrapped_prompt_lines<'a>(
+    text: &'a str,
+    cursor: usize,
+    width: u16,
+    fg: Color,
+    bg: Color,
+) -> (Vec<Line<'a>>, usize) {
+    let cursor = cursor.min(text.len());
+    let wrap_w = prompt_wrap_width(width, cursor == text.len());
+    let ranges = wrap_ranges(text, wrap_w);
+    let row = cursor_row(&ranges, text.len(), cursor);
+    let last = ranges.len().saturating_sub(1);
+    let lines = ranges
+        .into_iter()
+        .enumerate()
+        .map(|(i, range)| Line::from(prompt_line_spans(text, cursor, range, fg, bg, i == last)))
+        .collect();
+    (lines, row)
+}
+
+fn render_wrapped_prompt(
+    frame: &mut Frame,
+    inner: Rect,
+    app: &App,
+    theme: &Theme,
+    sigil: &'static str,
+    accent: Color,
+) {
+    let [prefix_area, content_area] =
+        Layout::horizontal([Constraint::Length(FAIL_PREFIX_W), Constraint::Min(0)]).areas(inner);
+
+    let prefix = Line::from(vec![
+        Span::raw("  "),
+        Span::styled(
+            sigil,
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ),
+    ])
+    .style(Style::default().bg(theme.panel));
+    frame.render_widget(
+        Paragraph::new(prefix).style(Style::default().bg(theme.panel)),
+        prefix_area,
+    );
+
+    let (lines, cursor_row) = wrapped_prompt_lines(
+        app.draft.text(),
+        app.draft.cursor(),
+        content_area.width,
+        theme.fg,
+        theme.panel,
+    );
+    let visible = usize::from(content_area.height);
+    let scroll_y = if visible == 0 || cursor_row < visible {
+        0
+    } else {
+        u16::try_from(cursor_row + 1 - visible).unwrap_or(u16::MAX)
+    };
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(theme.panel))
+            .scroll((scroll_y, 0)),
+        content_area,
+    );
+}
+
 pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let (sigil, label, accent) = match app.mode {
@@ -441,6 +700,11 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
         .style(Style::default().bg(theme.panel));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+
+    if app.mode == Mode::PromptFailReason {
+        render_wrapped_prompt(frame, inner, app, theme, sigil, accent);
+        return;
+    }
 
     let [_p, input_area, _p2] = Layout::vertical([
         Constraint::Length(0),
@@ -1590,6 +1854,90 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    fn buffer_text(buf: &Buffer) -> String {
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn fail_reason_prompt_wraps_a_long_reason() {
+        // The dialog is 50 cols wide, leaving 44 for the reason after borders
+        // and the `  ✗ ` prefix. This reason cannot fit on one row, so every
+        // word after the wrap point must still be drawn (and the cursor block
+        // must land after the last word, not off the right edge).
+        let reason =
+            "card declined because the bank rejected the charge during the nightly retry window";
+        let app = build_prompt_app("deploy\n", reason, Mode::PromptFailReason);
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+
+        for word in ["declined", "rejected", "nightly", "retry", "window█"] {
+            assert!(
+                text.contains(word),
+                "expected {word:?} in the wrapped reason\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn fail_reason_prompt_keeps_cursor_after_a_trailing_space() {
+        // Wrapping trims the break whitespace, but the cursor still sits after
+        // the text: the block must not disappear while the user types a space.
+        let app = build_prompt_app("deploy\n", "card declined ", Mode::PromptFailReason);
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+
+        assert!(
+            text.contains("declined█"),
+            "expected the cursor after the trailing space\n{text}"
+        );
+    }
+
+    #[test]
+    fn fail_reason_prompt_keeps_cursor_when_a_row_is_exactly_full() {
+        // A 44-column row with the cursor after it leaves no room for the block
+        // unless wrapping reserves the last column.
+        let reason = "x".repeat(44);
+        let app = build_prompt_app("deploy\n", &reason, Mode::PromptFailReason);
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+
+        assert!(
+            text.contains("x█"),
+            "expected a visible cursor at the end of a full row\n{text}"
+        );
+    }
+
+    #[test]
+    fn fail_reason_prompt_scrolls_to_keep_a_long_reason_cursor_visible() {
+        // On a short terminal the prompt clamps to the screen; the reason is
+        // taller than the visible rows, so the view must scroll to the cursor
+        // instead of clipping the tail.
+        let reason = format!("{} TAILMARKER", "word ".repeat(40));
+        let app = build_prompt_app("deploy\n", &reason, Mode::PromptFailReason);
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+
+        assert!(
+            text.contains("TAILMARKER█"),
+            "cursor must stay visible at the end of a long reason\n{text}"
+        );
     }
 
     #[test]

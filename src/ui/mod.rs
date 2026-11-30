@@ -140,7 +140,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
         | Mode::PromptRenameProject
         | Mode::PromptRenameContext => {
             let w: u16 = PROMPT_MAX_W.min(area.width.saturating_sub(4));
-            let r = centered_in(area, w, PROMPT_H);
+            let h = dialog::prompt_height(app, w, area.height, PROMPT_H);
+            let r = centered_in(area, w, h);
             frame.render_widget(Clear, r);
             dialog::render_prompt(frame, r, app);
             if matches!(app.mode, Mode::PromptProject | Mode::PromptContext) {
