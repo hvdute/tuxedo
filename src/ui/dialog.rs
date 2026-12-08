@@ -142,8 +142,12 @@ fn classify_word(w: &str) -> SegmentKind {
     if w.starts_with('@') && w.len() > 1 {
         return SegmentKind::Context;
     }
+    // `https://…` must not classify as a `https` key:value pair (value
+    // starts with `/`), mirroring `todo::is_tag_shaped_kv`.
     if let Some((k, v)) = w.split_once(':')
         && !v.is_empty()
+        && !v.starts_with('/')
+        && !v.starts_with('\\')
         && is_kv_key(k)
     {
         if k == "due" {
@@ -1657,6 +1661,17 @@ mod tests {
             .find(|(_, k)| matches!(k, super::SegmentKind::KeyValue))
             .unwrap();
         assert_eq!(&s[kv.0.clone()], "rec:1w");
+    }
+
+    #[test]
+    fn classify_url_stays_plain() {
+        let s = "See https://example.com/x";
+        let r = super::classify_draft(s);
+        let url = r
+            .iter()
+            .find(|(range, _)| &s[range.clone()] == "https://example.com/x")
+            .expect("url token should be its own segment");
+        assert!(matches!(url.1, super::SegmentKind::Plain));
     }
 
     #[test]

@@ -796,9 +796,10 @@ fn is_meta_token(tok: &str) -> bool {
     {
         return true;
     }
+    // `is_tag_shaped_kv` (not just `is_valid_key`) so `https://…` — whose
+    // value starts with `//` — and paths like `C:/logs` stay body text.
     if let Some((k, v)) = tok.split_once(':')
-        && is_valid_key(k)
-        && !v.is_empty()
+        && is_tag_shaped_kv(k, v)
     {
         return true;
     }
@@ -951,6 +952,28 @@ mod tests {
         // Unknown key:value tokens still drop — todo.txt treats any
         // alphanumeric `key:value` as an extension, so we mirror that.
         assert_eq!(body_only("backup id:abc-123 nightly"), "backup nightly");
+    }
+
+    #[test]
+    fn body_only_keeps_urls() {
+        // Regression: `https://…` split at the first `:` looks like a
+        // `https` key:value pair, so a URL-only body copied with `yb`
+        // came out empty. URLs (value starts with `//`) and paths are
+        // body text, not metadata — same gate `metadata()` uses via
+        // `is_tag_shaped_kv`.
+        assert_eq!(body_only("https://example.com"), "https://example.com");
+        assert_eq!(
+            body_only("http://example.com/x?a=1"),
+            "http://example.com/x?a=1"
+        );
+        assert_eq!(
+            body_only("(A) 2026-04-28 See https://example.com @phone +work due:2026-05-08"),
+            "See https://example.com",
+        );
+        assert_eq!(
+            body_only("copy C:/logs/app.txt nightly"),
+            "copy C:/logs/app.txt nightly"
+        );
     }
 
     #[test]
