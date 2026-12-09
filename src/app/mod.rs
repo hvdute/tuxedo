@@ -63,11 +63,16 @@ pub use types::{
 pub use visibility::{GroupKey, Row, TreePos};
 
 /// File and optional 1-based line to open in the user's editor after the
-/// TUI temporarily restores the terminal.
+/// TUI temporarily restores the terminal, plus the working directory
+/// the editor must start in. For notes that is the resolved
+/// `notes_dir`, so vault/LSP configuration rooted there activates
+/// instead of tuxedo's launch directory; for `todo.txt` it is the
+/// todo file's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorTarget {
     pub path: PathBuf,
     pub line: Option<usize>,
+    pub cwd: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -653,15 +658,21 @@ impl App {
         true
     }
 
+    /// Queue a note file for the editor, starting in `notes_dir`.
     pub fn queue_editor_path(&mut self, path: PathBuf) {
-        self.pending_editor_target = Some(EditorTarget { path, line: None });
-    }
-
-    pub fn queue_editor_path_at(&mut self, path: PathBuf, line: usize) {
         self.pending_editor_target = Some(EditorTarget {
             path,
-            line: Some(line),
+            line: None,
+            cwd: self.note_settings.dir.clone(),
         });
+    }
+
+    /// Queue `path` itself (the todo file) for the editor, starting
+    /// in its directory and, when `line` is set, jumping to that
+    /// 1-based line.
+    pub fn queue_editor_path_at(&mut self, path: PathBuf, line: Option<usize>) {
+        let cwd = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        self.pending_editor_target = Some(EditorTarget { path, line, cwd });
     }
 
     /// First visible row of the help overlay. The renderer clamps it to the

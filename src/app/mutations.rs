@@ -778,7 +778,7 @@ impl App {
         if let Some(abs) = self.cur_task_index_in_tasks()
             && let Some(line) = self.store.task_line_number(abs)
         {
-            self.queue_editor_path_at(self.file_path.clone(), line);
+            self.queue_editor_path_at(self.file_path.clone(), Some(line));
         }
     }
 
@@ -1294,6 +1294,7 @@ mod tests {
             Some(crate::app::EditorTarget {
                 path: app.file_path.clone(),
                 line: Some(3),
+                cwd: app.file_path.parent().expect("todo parent").to_path_buf(),
             })
         );
     }
@@ -1311,6 +1312,7 @@ mod tests {
             Some(crate::app::EditorTarget {
                 path: app.file_path.clone(),
                 line: Some(3),
+                cwd: app.file_path.parent().expect("todo parent").to_path_buf(),
             })
         );
     }
@@ -1337,6 +1339,7 @@ mod tests {
             Some(crate::app::EditorTarget {
                 path: expected.clone(),
                 line: None,
+                cwd: dir.clone(),
             })
         );
         let body = std::fs::read_to_string(expected).expect("created note exists");
@@ -1400,6 +1403,7 @@ mod tests {
             Some(crate::app::EditorTarget {
                 path: note,
                 line: None,
+                cwd: dir.clone(),
             })
         );
     }

@@ -335,7 +335,7 @@ fn run(
                     handle_key(app, key);
                     if let Some(target) = app.take_pending_editor_target() {
                         let result = with_editor(&mut terminal, mouse_captured, |ed| {
-                            run_editor_at_line(ed, &target.path, target.line)
+                            run_editor_at_line(ed, &target.path, target.line, &target.cwd)
                         })?;
                         if let Err(e) = result {
                             app.flash(format!("{e:#}"));
@@ -522,12 +522,17 @@ fn reap_link_openers(app: &mut App, openers: &mut Vec<Child>) -> bool {
 /// Run `editor` on `path`, jumping to `line` when the editor understands
 /// it. Used for the fork's `E` (edit current task in the real file): unlike
 /// upstream's temp-file single-line edit, the user edits `todo.txt` in place.
-fn run_editor_at_line(editor: &str, path: &std::path::Path, line: Option<usize>) -> Result<()> {
+fn run_editor_at_line(
+    editor: &str,
+    path: &std::path::Path,
+    line: Option<usize>,
+    cwd: &std::path::Path,
+) -> Result<()> {
     // Like the fork's original `open_path_in_editor`, only a launch failure
     // is an error: the file is edited in place, so an editor exiting
     // non-zero (e.g. vim `:cq` after saving) may still have changed it, and
     // the next reconcile picks the result up either way.
-    editor_command(editor, path, line)
+    editor_command(editor, path, line, cwd)
         .status()
         .with_context(|| format!("failed to launch editor `{editor}`"))?;
     Ok(())
@@ -537,6 +542,7 @@ fn editor_command(
     editor: &str,
     path: &std::path::Path,
     line: Option<usize>,
+    cwd: &std::path::Path,
 ) -> std::process::Command {
     // Split like upstream's `run_editor` so values such as `code --wait`
     // work; a blank editor falls back to `nvim` as the program name only
@@ -559,7 +565,25 @@ fn editor_command(
     if let Some(line) = line.filter(|_| vim_family) {
         command.arg(format!("+{line}"));
     }
+    // Pass the file as an absolute path so it still resolves once the
+    // editor starts in `cwd` (a relative path would otherwise be
+    // resolved against `cwd`, doubling a relative notes dir).
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|dir| dir.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
     command.arg(path);
+    // Start the editor in `cwd` — the notes directory for notes, the
+    // todo file's directory for `todo.txt` — so vault/LSP setup
+    // rooted there activates. A `cwd` that is not an existing
+    // directory is dropped, inheriting tuxedo's directory rather
+    // than failing the launch.
+    if cwd.is_dir() {
+        command.current_dir(cwd);
+    }
     command
 }
 
@@ -1784,7 +1808,7 @@ fn apply_action(app: &mut App, action: Action) {
                 app.start_editor_edit(idx, raw);
             }
         }
-        Action::EditFile => app.queue_editor_path(app.file_path.clone()),
+        Action::EditFile => app.queue_editor_path_at(app.file_path.clone(), None),
     }
 }
 
@@ -2374,19 +2398,53 @@ mod tests {
     #[test]
     fn editor_command_jumps_to_line_before_opening_file() {
         let path = std::path::Path::new("/tmp/todo.txt");
-        let command = editor_command("nvim", path, Some(12));
+        let command = editor_command("nvim", path, Some(12), std::path::Path::new("/tmp"));
         let args: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["+12", "/tmp/todo.txt"]);
 
-        let command = editor_command("nvim", path, None);
+        let command = editor_command("nvim", path, None, std::path::Path::new("/tmp"));
         let args: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["/tmp/todo.txt"]);
+    }
+
+    #[test]
+    fn editor_command_runs_in_cwd_with_absolute_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "tuxedo-editor-cwd-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create cwd fixture");
+        let note = dir.join("projects/tuxedo-tasks/write-pr-summary.md");
+
+        let command = editor_command("nvim", &note, None, &dir);
+        assert_eq!(command.get_current_dir(), Some(dir.as_path()));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, vec![note.as_os_str()]);
+
+        // A relative note path is absolutized against tuxedo's cwd so
+        // it still resolves once the editor starts in `cwd`.
+        let command = editor_command("nvim", std::path::Path::new("notes/x.md"), None, &dir);
+        assert_eq!(command.get_current_dir(), Some(dir.as_path()));
+        let expected = std::env::current_dir()
+            .expect("current dir")
+            .join("notes/x.md");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, vec![expected.as_os_str()]);
+
+        // A missing cwd is dropped instead of failing the launch.
+        let missing = dir.join("does-not-exist");
+        let command = editor_command("nvim", &note, None, &missing);
+        assert_eq!(command.get_current_dir(), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2417,6 +2475,7 @@ mod tests {
             Some(tuxedo::app::EditorTarget {
                 path: app.file_path.clone(),
                 line: Some(2),
+                cwd: app.file_path.parent().expect("todo parent").to_path_buf(),
             })
         );
     }

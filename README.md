@@ -707,8 +707,8 @@ date, `Enter` writes it and `Esc` cancels.
 | `W` | toggle the week start (Sunday / Monday) |
 | `m` | add / remove the current task from **My Day** |
 | `M` | show only My Day |
-| `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` |
-| `O` | create the current task's note if needed, then open it |
+| `o` | open the current task's existing `note:<path>` in `$VISUAL` / `$EDITOR` (editor starts in `notes_dir`) |
+| `O` | create the current task's note if needed, then open it (same) |
 
 By default the list groups by the active sort: priority sort under
 `PRIORITY A`, `PRIORITY B`, … headers, due sort under due-date buckets, file
