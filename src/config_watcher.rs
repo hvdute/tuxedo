@@ -12,15 +12,36 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 /// time `config.toml` has been modified, created, or renamed (atomic save).
 /// Events are debounced so burst saves trigger only one reload signal.
 ///
-/// When the config directory cannot be watched (e.g. missing parent, platform
-/// limit) the function returns `None` and the caller should silently skip
-/// hot-reload support rather than crashing or flashing an error.
+/// When `config_path` is a symlink (dotfiles deployment), the resolved
+/// target's directory is watched too: edits land on the target inode in
+/// that directory, and watching only the link's directory misses them
+/// (verified on macOS/FSEvents for both target-path and through-link
+/// writes).
+///
+/// When no watched directory can be watched (e.g. missing parent,
+/// platform limit) the function returns `None` and the caller should
+/// silently skip hot-reload support rather than crashing or flashing
+/// an error.
 pub fn spawn(config_path: PathBuf) -> Option<mpsc::Receiver<()>> {
-    let target = config_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.to_string())?;
-    let dir = config_path.parent()?.to_path_buf();
+    let resolved = crate::todo::resolve_symlink(&config_path);
+
+    let mut targets: Vec<String> = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for path in [&config_path, &resolved] {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && !targets.iter().any(|t| t == name)
+        {
+            targets.push(name.to_string());
+        }
+        if let Some(dir) = path.parent().map(|p| p.to_path_buf())
+            && !dirs.contains(&dir)
+        {
+            dirs.push(dir);
+        }
+    }
+    if targets.is_empty() || dirs.is_empty() {
+        return None;
+    }
 
     let (tx, rx) = mpsc::channel();
     let (evt_tx, evt_rx) = mpsc::channel();
@@ -35,7 +56,17 @@ pub fn spawn(config_path: PathBuf) -> Option<mpsc::Receiver<()>> {
     )
     .ok()?;
 
-    watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
+    // Best-effort per directory: a dangling symlink's target dir may
+    // not exist yet, but the link dir alone still catches replacement.
+    let mut watched_any = false;
+    for dir in &dirs {
+        if watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
+            watched_any = true;
+        }
+    }
+    if !watched_any {
+        return None;
+    }
 
     thread::spawn(move || {
         let _watcher = watcher;
@@ -44,7 +75,7 @@ pub fn spawn(config_path: PathBuf) -> Option<mpsc::Receiver<()>> {
         loop {
             match evt_rx.recv_timeout(DEBOUNCE) {
                 Ok(event) => {
-                    if is_relevant(&event, &target) {
+                    if is_relevant(&event, &targets) {
                         pending = Some(Instant::now());
                     }
                 }
@@ -66,11 +97,12 @@ pub fn spawn(config_path: PathBuf) -> Option<mpsc::Receiver<()>> {
     Some(rx)
 }
 
-fn is_relevant(event: &Event, target: &str) -> bool {
-    let matches_file = event
-        .paths
-        .iter()
-        .any(|p| p.file_name().and_then(|n| n.to_str()) == Some(target));
+fn is_relevant(event: &Event, targets: &[String]) -> bool {
+    let matches_file = event.paths.iter().any(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| targets.iter().any(|t| t == name))
+    });
 
     if !matches_file {
         return false;
@@ -102,5 +134,46 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(()));
         drop(rx);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Editing the symlink *target* via its real path (the dotfiles
+    /// checkout case) must still deliver, as must writing through the
+    /// link itself. Watching only the link's directory misses both on
+    /// macOS/FSEvents.
+    #[cfg(unix)]
+    #[test]
+    fn watcher_delivers_changes_when_symlink_target_edited() {
+        let base = std::env::temp_dir().join(format!(
+            "tuxedo-config-watcher-link-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let real_dir = base.join("real");
+        let link_dir = base.join("linkdir");
+        std::fs::create_dir_all(&real_dir).expect("create real dir");
+        std::fs::create_dir_all(&link_dir).expect("create link dir");
+        let target = real_dir.join("config.toml");
+        std::fs::write(&target, "theme = Muted Slate\n").expect("write target");
+        let link = link_dir.join("config.toml");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+        let rx = spawn(link.clone()).expect("start watcher");
+        // Edit through the real path, as a dotfiles checkout would.
+        std::fs::write(&target, "theme = Terminal\n").expect("update target");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(()),
+            "edit via symlink target must notify"
+        );
+        // Edit through the link path itself.
+        std::fs::write(&link, "theme = Dawn\n").expect("update through link");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(()),
+            "edit through symlink must notify"
+        );
+        drop(rx);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

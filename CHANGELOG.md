@@ -48,6 +48,17 @@ Local development build (not published). Everything below is in `main`.
   above `RAW` behind a rule. `due:` and quoted `note:` keep their own rows.
 - **`created` sort**, newest first with undated tasks last. `S` now cycles
   priority → due → created → file; `sort = created` in config.
+- **Configurable task notes.** `notes_subdir` chooses where generated notes
+  are created (default `projects/tuxedo-tasks`), and `note_template` points
+  at a Markdown file rendered with `{{var}}` substitution when `O` creates
+  a note — placeholders cover title/slug, priority/dates, projects and
+  contexts, `raw`, note path, URL/ClickUp keys, and a composite
+  `{{metadata_lines}}` matching the built-in template, which stays the
+  fallback when unset. A missing/unreadable template or unknown
+  placeholder aborts creation before the task line is touched. Note
+  settings now hot-reload with the rest of `config.toml` (they previously
+  required a restart), and the settings overlay shows the resolved
+  `notes_dir` / `notes_subdir` / `note_template`.
 - **`hide_unknown_keys`**, on by default: rows drop tag-shaped `key:value`
   tokens that aren't tuxedo extensions (`due`, `rec`, `t`, `note`) — including
   `myday:`, which the `@today` context already conveys. `hide_unknown_keys =
@@ -76,3 +87,8 @@ Local development build (not published). Everything below is in `main`.
   for a regular file and silently detached the source of truth.
 - Three `unnecessary_to_owned` clippy failures in test assertions, which the
   current nightly flags and `-D warnings` turns fatal.
+- **Config hot-reload now notices edits to a symlinked `config.toml`.** Load
+  and save already followed/resolved the link, but the watcher only watched
+  the link's directory, so edits landing on the target (the dotfiles case)
+  never fired a reload on macOS. It now also watches the resolved target's
+  directory.

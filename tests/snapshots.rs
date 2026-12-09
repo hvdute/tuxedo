@@ -25,6 +25,7 @@ use tuxedo::app::{
     PriorityChooserState, RecurrenceBuilderState, SlashMenuState, View,
 };
 use tuxedo::config::Config;
+use tuxedo::note::NoteSettings;
 use tuxedo::recurrence::RecUnit;
 use tuxedo::sample;
 use tuxedo::ui;
@@ -72,6 +73,13 @@ fn make_app() -> App {
         Config::default(),
     );
     app.config_path = Some(PathBuf::from(FIXTURE_CONFIG_PATH));
+    // Pin note settings too: the settings overlay renders the resolved
+    // notes dir, which otherwise depends on $NOTES_DIR / $HOME.
+    app.note_settings = NoteSettings {
+        dir: PathBuf::from("/tmp/tuxedo-snapshot-notes"),
+        subdir: "projects/tuxedo-tasks".to_string(),
+        template_path: None,
+    };
     // Compact density keeps each scene dense and stable: blank-line counts
     // shift with density, which would churn snapshots without adding signal.
     app.prefs.density = Density::Compact;

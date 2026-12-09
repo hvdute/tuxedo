@@ -44,6 +44,17 @@ pub struct Config {
     /// Directory used by note actions for relative `note:<path>` tokens and
     /// generated task notes. Serialized as `notes_dir = ~/notes`.
     pub notes_dir: Option<String>,
+    /// Subdirectory under `notes_dir` where generated task notes are
+    /// created. Relative only; absolute or `..` values are ignored.
+    /// Serialized as `notes_subdir = projects/tuxedo-tasks`. Defaults to
+    /// `projects/tuxedo-tasks` when unset.
+    pub notes_subdir: Option<String>,
+    /// Path to a Markdown template file rendered (with `{{var}}`
+    /// substitution) when a new task note is created. Relative paths
+    /// resolve against the config file's directory. Serialized as
+    /// `note_template = ~/.config/tuxedo/note-template.md`. Unset uses
+    /// the built-in template.
+    pub note_template: Option<String>,
     /// Metadata keys whose `key:value` tokens are omitted from rendered
     /// task rows (list + archive). The line is stored on disk untouched;
     /// this only affects display. Serialized as `hide_keys = a, b, c`.
@@ -173,6 +184,8 @@ fn parse(s: &str) -> Config {
             }
             "share_port" => c.share_port = v.parse().ok(),
             "notes_dir" if !v.trim().is_empty() => c.notes_dir = Some(v.to_string()),
+            "notes_subdir" if !v.trim().is_empty() => c.notes_subdir = Some(v.to_string()),
+            "note_template" if !v.trim().is_empty() => c.note_template = Some(v.to_string()),
             // Comma-separated key list; surrounding whitespace trimmed and
             // empty entries (trailing/double comma) dropped so a hand-
             // edited line is forgiving.
@@ -251,6 +264,12 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = &c.notes_dir {
         let _ = writeln!(out, "notes_dir = {v}");
     }
+    if let Some(v) = &c.notes_subdir {
+        let _ = writeln!(out, "notes_subdir = {v}");
+    }
+    if let Some(v) = &c.note_template {
+        let _ = writeln!(out, "note_template = {v}");
+    }
     if !c.hidden_keys.is_empty() {
         let _ = writeln!(out, "hide_keys = {}", c.hidden_keys.join(", "));
     }
@@ -309,6 +328,8 @@ mod tests {
                 ("waiting".into(), "@waiting due=2026".into()),
             ],
             notes_dir: Some("~/notes".into()),
+            notes_subdir: Some("projects/tuxedo-tasks".into()),
+            note_template: Some("~/.config/tuxedo/note-template.md".into()),
             hidden_keys: vec!["uid".into(), "sync".into()],
             hide_unknown_keys: Some(true),
             start_in_my_day: Some(true),
@@ -319,6 +340,22 @@ mod tests {
         let s = serialize(&c);
         let parsed = parse(&s);
         assert_eq!(parsed, c);
+    }
+
+    #[test]
+    fn note_keys_parsed_and_empty_ignored() {
+        let c = parse("notes_subdir = archive/tuxedo\nnote_template = \"~/tpl.md\"\n");
+        assert_eq!(c.notes_subdir.as_deref(), Some("archive/tuxedo"));
+        assert_eq!(c.note_template.as_deref(), Some("~/tpl.md"));
+
+        let c = parse("notes_subdir =\nnote_template =   \n");
+        assert_eq!(c.notes_subdir, None);
+        assert_eq!(c.note_template, None);
+
+        // Unset keys are not serialized, so a prefs save never invents them.
+        let s = serialize(&Config::default());
+        assert!(!s.contains("notes_subdir"));
+        assert!(!s.contains("note_template"));
     }
 
     #[test]
@@ -483,6 +520,8 @@ mod tests {
             share_port: None,
             filters: vec![("errand".into(), "@errand".into())],
             notes_dir: Some("/tmp/notes".into()),
+            notes_subdir: Some("archive/tuxedo".into()),
+            note_template: Some("/tmp/note-template.md".into()),
             hidden_keys: vec!["uid".into()],
             hide_unknown_keys: Some(true),
             start_in_my_day: Some(true),
@@ -493,6 +532,74 @@ mod tests {
         assert!(path.exists());
         let loaded = Config::load_from(&path);
         assert_eq!(loaded, written);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A config deployed as a symlink (dotfiles repo) must load through
+    /// the link and save *through* it: the atomic tmp-then-rename writes
+    /// to the resolved target, so the link itself is never replaced by
+    /// a regular file.
+    #[cfg(unix)]
+    #[test]
+    fn load_and_save_through_symlink_preserve_link() {
+        let base = std::env::temp_dir().join(format!(
+            "tuxedo-config-symlink-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let real_dir = base.join("real");
+        let link_dir = base.join("linkdir");
+        fs::create_dir_all(&real_dir).expect("create real dir");
+        fs::create_dir_all(&link_dir).expect("create link dir");
+        let target = real_dir.join("config.toml");
+        fs::write(&target, "theme = Dawn\n").expect("seed target config");
+        let link = link_dir.join("config.toml");
+        std::os::unix::fs::symlink(&target, &link).expect("create config symlink");
+
+        // Load follows the link to the target's contents.
+        assert_eq!(Config::load_from(&link).theme.as_deref(), Some("Dawn"));
+
+        // Save through the link updates the target and keeps the link.
+        let cfg = Config {
+            theme: Some("Muted Slate".into()),
+            ..Config::default()
+        };
+        cfg.save_to(&link).expect("save through symlink");
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link metadata")
+                .file_type()
+                .is_symlink(),
+            "save must not replace the symlink with a regular file"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("read target"),
+            "# tuxedo config\ntheme = Muted Slate\n"
+        );
+        assert_eq!(
+            Config::load_from(&link).theme.as_deref(),
+            Some("Muted Slate")
+        );
+
+        // A dangling link resolves to its (missing) target: the save
+        // creates the target (and its parent dir) and keeps the link.
+        let missing_target = base.join("not-yet").join("config.toml");
+        let dangling = link_dir.join("dangling.toml");
+        std::os::unix::fs::symlink(&missing_target, &dangling).expect("create dangling symlink");
+        cfg.save_to(&dangling)
+            .expect("save through dangling symlink");
+        assert!(
+            fs::symlink_metadata(&dangling)
+                .expect("dangling metadata")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            Config::load_from(&dangling).theme.as_deref(),
+            Some("Muted Slate")
+        );
+
         let _ = fs::remove_dir_all(&base);
     }
 }

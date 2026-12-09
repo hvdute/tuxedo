@@ -713,15 +713,49 @@ round-trip as plain text, so you can add, rename, or delete them by editing
 `config.toml` directly; a repeated `filter.<name>` keeps the last value, and
 `<name>` may not contain `=`.
 
-Task-note actions resolve relative `note:<path>` tokens under `notes_dir`.
-If `notes_dir` is not set, tuxedo falls back to `$NOTES_DIR` and then
-`~/notes`. `O` creates missing notes under `projects/tuxedo-tasks/` using a
-small Markdown template and appends the generated `note:<path>` token to the
-task; `o` only opens an existing linked note.
+Task-note actions (`o` / `O`) resolve relative `note:<path>` tokens under
+`notes_dir`. If `notes_dir` is not set, tuxedo falls back to `$NOTES_DIR`
+(tilde-expanded like the config value) and then `~/notes`. `O` creates a
+missing note and appends the generated `note:<path>` token to the task;
+`o` only opens an existing linked note, and an existing note file is
+never overwritten.
 
 ```toml
 notes_dir = ~/notes
+notes_subdir = projects/tuxedo-tasks
+note_template = ~/.config/tuxedo/note-template.md
 ```
+
+- **`notes_subdir`** — where generated notes are created, relative to
+  `notes_dir`: `<notes_dir>/<notes_subdir>/<slugified-title>.md`. Relative
+  paths only; absolute values or ones containing `..` are ignored in
+  favour of the default, `projects/tuxedo-tasks`. Tasks that already
+  carry a `note:` token are unaffected.
+- **`note_template`** — path to a Markdown template file rendered when a
+  new note is created. Relative paths resolve against the config file's
+  directory (`~/.config/tuxedo/` by default). Unset uses the built-in
+  template (title, Metadata list, raw task line, `## My notes`). The file
+  is read fresh on every `O`, so edits apply without restarting; if it
+  is missing/unreadable or contains an unknown placeholder, creation
+  aborts with a `note template failed:` flash and the task line is left
+  untouched. See [`docs/notes/example-template.md`](docs/notes/example-template.md)
+  for a template that reproduces the built-in output.
+
+Placeholders are `{{name}}` (inner spaces ignored); a missing optional
+field renders as an empty string, and unknown placeholders abort (above):
+
+| Placeholder | Value |
+| --- | --- |
+| `title`, `slug` | task body (tags stripped), slugified body |
+| `priority`, `created`, `due`, `rec`, `threshold`, `myday` | raw field value or empty |
+| `projects`, `contexts` | space-joined `+a +b` / `@a @b` |
+| `raw`, `today` | full todo.txt line, today's date |
+| `note_rel`, `note_path` | generated relative path, resolved absolute path |
+| `url`, `clickup`, `clickup_status` | first URL / `key:` value or empty |
+| `metadata_lines` | the built-in template's Metadata lines (`- Priority: …` etc.) |
+
+All three keys are config-only (no in-app toggle) and hot-reload with the
+rest of `config.toml`; the settings overlay shows the resolved values.
 
 ### Recurrence builder
 

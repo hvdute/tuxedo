@@ -8,6 +8,11 @@ expression: buffer_to_text(&buf)
    todo file                   /tmp/tuxedo-snapshot.txt                                             
    config file                 /tmp/tuxedo-snapshot.toml                                            
                                                                                                     
+ NOTES                                                                                              
+   notes dir                   /tmp/tuxedo-snapshot-notes  (config: notes_dir)                      
+   generated notes in          projects/tuxedo-tasks  (config: notes_subdir)                        
+   note template               (built-in)  (config: note_template)                                  
+                                                                                                    
  VERSION                                                                                            
    build                       2026.8.1-dev-0000000                                                 
                                                                                                     
@@ -28,9 +33,4 @@ expression: buffer_to_text(&buf)
                                                                                                     
  KEYBINDINGS                                                                                        
                                press ? for the full list                                            
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
  SETTINGS   Esc back                                         15 open · 2026-05-06 · tuxedo 2026.8.1

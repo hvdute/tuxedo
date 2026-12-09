@@ -1,6 +1,6 @@
 use core::fmt;
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -163,9 +163,11 @@ pub struct App {
     /// palette). Once bound, the entry stays for the rest of the
     /// session and the overlay just re-displays the saved QR.
     share: Option<ShareInfo>,
-    /// Base directory used by note actions. Relative `note:<path>` tokens are
-    /// resolved under this directory, and generated notes are created below it.
-    pub(crate) notes_dir: PathBuf,
+    /// Resolved note settings (base dir, generated-note subdir, custom
+    /// template). Relative `note:<path>` tokens resolve under the base
+    /// dir; generated notes are created below it. Rebuilt on config
+    /// hot-reload.
+    pub note_settings: note::NoteSettings,
     /// Target queued for opening in the user's editor after the TUI temporarily
     /// restores the terminal. Set by note actions and `E`, drained by the run loop.
     pending_editor_target: Option<EditorTarget>,
@@ -196,7 +198,12 @@ impl App {
 
     fn from_store(store: Store, file_path: PathBuf, cfg: Config) -> Self {
         // Read saved filters before `cfg` is moved into `Prefs::from_config`.
-        let note_dir = note::notes_dir_from_config(cfg.notes_dir.as_deref());
+        let note_settings = note::NoteSettings::from_config(
+            &cfg,
+            Config::path()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .as_deref(),
+        );
         let saved_filters = cfg
             .filters
             .iter()
@@ -238,7 +245,7 @@ impl App {
             command_palette: CommandPaletteState::default(),
             view_scroll: [Cell::new(0), Cell::new(0)],
             share: None,
-            notes_dir: note_dir,
+            note_settings,
             pending_editor_target: None,
             theme_pick_orig: 0,
             week_start: WeekStart::Sunday,
@@ -483,11 +490,21 @@ impl App {
     }
 
     pub fn notes_dir(&self) -> &PathBuf {
-        &self.notes_dir
+        &self.note_settings.dir
+    }
+
+    pub fn note_settings(&self) -> &note::NoteSettings {
+        &self.note_settings
     }
 
     pub fn take_pending_editor_target(&mut self) -> Option<EditorTarget> {
         self.pending_editor_target.take()
+    }
+
+    /// Path-only view of [`Self::take_pending_editor_target`], for
+    /// callers (note actions) that queue a file without a line.
+    pub fn take_pending_editor_path(&mut self) -> Option<PathBuf> {
+        self.take_pending_editor_target().map(|t| t.path)
     }
 
     /// True when at least one task is marked done. Used by the binary to
@@ -688,6 +705,15 @@ impl App {
             })
             .collect();
         self.week_start = new_cfg.week_start.unwrap_or(WeekStart::Sunday);
+        // Note settings (notes_dir / notes_subdir / note_template) are
+        // config-only, not prefs; rebuild them here or edits to those
+        // keys would silently require a restart.
+        let config_dir = self
+            .config_path
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| Config::path().and_then(|p| p.parent().map(Path::to_path_buf)));
+        self.note_settings = note::NoteSettings::from_config(&new_cfg, config_dir.as_deref());
         self.recompute_visible();
     }
 
