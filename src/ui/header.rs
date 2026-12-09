@@ -4,26 +4,37 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{Filter, View};
+use crate::app::Filter;
 use crate::theme::{InkStyle, Theme};
 
 /// Build the human-readable filter chip shown in the header. Project,
-/// context, and search combine as AND'd filters, so every active one must
-/// appear in the label. `None` when no filter is active.
-///
-/// `view` affects only the My Day part: the archive ignores My Day
-/// membership, so claiming `MY DAY` there would describe a filter that is not
-/// narrowing anything.
-pub fn filter_label(filter: &Filter, view: View) -> Option<String> {
+/// context, status, due date, and search combine as AND'd filters, so every
+/// active one must appear in the label; several projects (or contexts, or
+/// statuses) are alternatives and join with `|`. `show_day` renders the due date the way
+/// task rows do. `None` when no filter is active.
+pub fn filter_label(filter: &Filter, show_day: impl Fn(&str) -> String) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if filter.my_day && view != View::Archive {
+    if filter.my_day {
         parts.push("MY DAY".to_string());
     }
-    if let Some(p) = &filter.project {
-        parts.push(format!("+{p}"));
+    let any_of = |sigil: &str, names: &[String]| {
+        names
+            .iter()
+            .map(|n| format!("{sigil}{n}"))
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    if !filter.projects.is_empty() {
+        parts.push(any_of("+", &filter.projects));
     }
-    if let Some(c) = &filter.context {
-        parts.push(format!("@{c}"));
+    if !filter.contexts.is_empty() {
+        parts.push(any_of("@", &filter.contexts));
+    }
+    if !filter.statuses.is_empty() {
+        parts.push(any_of("status:", &filter.statuses));
+    }
+    if let Some(d) = &filter.due {
+        parts.push(format!("due:{}", show_day(d)));
     }
     if !filter.search.is_empty() {
         parts.push(format!("/{}", filter.search));
@@ -91,11 +102,15 @@ mod tests {
 
     fn filter(project: Option<&str>, context: Option<&str>, search: &str) -> Filter {
         Filter {
-            project: project.map(String::from),
-            context: context.map(String::from),
+            projects: project.into_iter().map(String::from).collect(),
+            contexts: context.into_iter().map(String::from).collect(),
             search: search.to_string(),
-            my_day: false,
+            ..Filter::default()
         }
+    }
+
+    fn label(f: &Filter) -> Option<String> {
+        filter_label(f, |d| d.to_string())
     }
 
     #[test]
@@ -103,42 +118,21 @@ mod tests {
         let mut f = filter(Some("work"), None, "");
         f.my_day = true;
         // My Day is a view mode, so it reads first, before the tag filters.
-        assert_eq!(
-            filter_label(&f, View::List).as_deref(),
-            Some("MY DAY +work")
-        );
+        assert_eq!(label(&f).as_deref(), Some("MY DAY +work"));
         let mut view_only = filter(None, None, "");
         view_only.my_day = true;
-        assert_eq!(
-            filter_label(&view_only, View::List).as_deref(),
-            Some("MY DAY")
-        );
-    }
-
-    #[test]
-    fn archive_omits_the_my_day_part() {
-        // The archive ignores My Day membership, so the chip must not claim
-        // it — but the tag and search parts still describe a real filter.
-        let mut f = filter(Some("work"), None, "deck");
-        f.my_day = true;
-        assert_eq!(
-            filter_label(&f, View::Archive).as_deref(),
-            Some("+work /deck")
-        );
-        let mut view_only = filter(None, None, "");
-        view_only.my_day = true;
-        assert_eq!(filter_label(&view_only, View::Archive), None);
+        assert_eq!(label(&view_only).as_deref(), Some("MY DAY"));
     }
 
     #[test]
     fn no_active_filter_has_no_label() {
-        assert_eq!(filter_label(&filter(None, None, ""), View::List), None);
+        assert_eq!(label(&filter(None, None, "")), None);
     }
 
     #[test]
     fn single_project_shows_just_the_project() {
         assert_eq!(
-            filter_label(&filter(Some("shop"), None, ""), View::List),
+            label(&filter(Some("shop"), None, "")),
             Some("+shop".to_string())
         );
     }
@@ -146,7 +140,7 @@ mod tests {
     #[test]
     fn single_context_shows_just_the_context() {
         assert_eq!(
-            filter_label(&filter(None, Some("home"), ""), View::List),
+            label(&filter(None, Some("home"), "")),
             Some("@home".to_string())
         );
     }
@@ -154,7 +148,7 @@ mod tests {
     #[test]
     fn project_and_context_together_show_both() {
         assert_eq!(
-            filter_label(&filter(Some("shop"), Some("home"), ""), View::List),
+            label(&filter(Some("shop"), Some("home"), "")),
             Some("+shop @home".to_string())
         );
     }
@@ -162,8 +156,41 @@ mod tests {
     #[test]
     fn project_context_and_search_all_show_together() {
         assert_eq!(
-            filter_label(&filter(Some("shop"), Some("home"), "milk"), View::List),
+            label(&filter(Some("shop"), Some("home"), "milk")),
             Some("+shop @home /milk".to_string())
+        );
+    }
+
+    #[test]
+    fn several_projects_and_contexts_all_show() {
+        let f = Filter {
+            projects: vec!["shop".into(), "work".into()],
+            contexts: vec!["home".into(), "pc".into()],
+            ..Filter::default()
+        };
+        assert_eq!(label(&f), Some("+shop|+work @home|@pc".to_string()));
+    }
+
+    #[test]
+    fn due_filter_shows_between_tags_and_search_in_display_form() {
+        let mut f = filter(Some("shop"), None, "milk");
+        f.due = Some("2026-05-06".into());
+        assert_eq!(label(&f), Some("+shop due:2026-05-06 /milk".to_string()));
+        assert_eq!(
+            filter_label(&f, |d| crate::config::display_date(d, Some("%d.%m.%Y"))
+                .into_owned()),
+            Some("+shop due:06.05.2026 /milk".to_string())
+        );
+    }
+
+    #[test]
+    fn statuses_show_as_alternatives_before_the_due_date() {
+        let mut f = filter(Some("shop"), None, "");
+        f.statuses = vec!["todo".into(), "in_review".into()];
+        f.due = Some("2026-05-06".into());
+        assert_eq!(
+            label(&f),
+            Some("+shop status:todo|status:in_review due:2026-05-06".to_string())
         );
     }
 }

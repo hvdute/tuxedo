@@ -46,7 +46,12 @@ pub struct Task {
     pub created_date: Option<String>,
     pub projects: Vec<String>,
     pub contexts: Vec<String>,
+    /// Date part of the `due:` tag (`YYYY-MM-DD`), or its raw value when it
+    /// isn't a recognised date/date-time. Date-only consumers (grouping,
+    /// range search, thresholds) keep reading this unchanged.
     pub due: Option<String>,
+    /// `HH:MM` (24h) when the tag is `due:YYYY-MM-DDTHH:MM`, else `None`.
+    pub due_time: Option<String>,
     /// Raw value of the `rec:` tag if present, e.g. `"+1m"` or `"3b"`. Stored
     /// as the unparsed string so a malformed value round-trips intact through
     /// `serialize` — only the spawn-on-complete code path needs to parse it.
@@ -68,6 +73,9 @@ pub struct Task {
     /// Values of every `p:` tag, in order. Each names the `id:` of a task
     /// that waits on this one.
     pub parents: Vec<String>,
+    /// Value of the first `status:` tag, if present: the task's board
+    /// column. Later duplicates are ignored, like `due:`.
+    pub status: Option<String>,
 }
 
 pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
@@ -102,13 +110,20 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
 
     let projects = collect_tokens(rest, '+');
     let contexts = collect_tokens(rest, '@');
-    let due = find_kv(rest, "due");
+    let (due, due_time) = match find_kv(rest, "due") {
+        Some(v) => {
+            let (date, time) = split_due(&v);
+            (Some(date.to_string()), time.map(str::to_string))
+        }
+        None => (None, None),
+    };
     let rec = find_kv(rest, "rec");
     let threshold = find_kv(rest, "t");
     let myday = find_kv(rest, "myday");
     let notes = find_quoted_kv(rest, "note");
     let id = find_kv(rest, "id");
     let parents = find_kv_all(rest, "p");
+    let status = find_kv(rest, "status");
     let clean_raw = body_after_quoted_kv(line);
 
     Ok(Task {
@@ -121,13 +136,40 @@ pub fn parse_line(raw: &str) -> Result<Task, ParseError> {
         projects,
         contexts,
         due,
+        due_time,
         rec,
         threshold,
         myday,
         notes,
         id,
         parents,
+        status,
     })
+}
+
+/// Split a `due:` value into its date and optional `HH:MM` time. Only a
+/// real calendar date followed by `T` and a valid 24h `HH:MM` splits;
+/// anything else comes back whole with no time, so malformed values keep
+/// round-tripping exactly as before.
+pub fn split_due(value: &str) -> (&str, Option<&str>) {
+    if value.len() == 16
+        && let (Some(date), Some("T"), Some(time)) =
+            (value.get(..10), value.get(10..11), value.get(11..))
+        && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+        && time.as_bytes()[2] == b':'
+        && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok()
+    {
+        return (date, Some(time));
+    }
+    (value, None)
+}
+
+/// Join a date and optional time back into a `due:` value.
+pub fn join_due(date: &str, time: Option<&str>) -> String {
+    match time {
+        Some(t) => format!("{date}T{t}"),
+        None => date.to_string(),
+    }
 }
 
 fn strip_prefix_x(s: &str) -> Option<&str> {
@@ -288,6 +330,33 @@ fn is_valid_key(k: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Set the single-valued `key:value` tag on `raw`. Replaces the first
+/// `key:` token in place, drops later duplicates, and appends the token when
+/// none exists; `None` removes every one. Quoted values (`note:"..."`) are
+/// not `key:value` tokens and stay untouched. Whitespace between tokens is
+/// normalized to single spaces.
+pub fn set_kv(raw: &str, key: &str, value: Option<&str>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut placed = false;
+    for tok in raw.split_whitespace() {
+        let is_key = tok
+            .split_once(':')
+            .is_some_and(|(k, v)| k == key && !v.is_empty() && !v.starts_with('"'));
+        if !is_key {
+            out.push(tok.to_string());
+        } else if !placed {
+            placed = true;
+            if let Some(v) = value {
+                out.push(format!("{key}:{v}"));
+            }
+        }
+    }
+    if !placed && let Some(v) = value {
+        out.push(format!("{key}:{v}"));
+    }
+    out.join(" ")
+}
+
 pub fn parse_file(s: &str) -> Vec<Task> {
     s.lines().filter_map(|line| parse_line(line).ok()).collect()
 }
@@ -419,6 +488,16 @@ impl Task {
             push_metadata(&mut out, key, value);
         }
         out
+    }
+
+    /// Human-readable due value: `2026-07-01 14:30` for a timed due, the
+    /// bare date otherwise.
+    pub fn due_display(&self) -> Option<String> {
+        let due = self.due.as_deref()?;
+        Some(match self.due_time.as_deref() {
+            Some(t) => format!("{due} {t}"),
+            None => due.to_string(),
+        })
     }
 
     /// Mark this task complete as of `today`. No-op if already done.
@@ -816,7 +895,7 @@ pub fn body_only(raw: &str) -> String {
         .join(" ")
 }
 
-fn is_meta_token(tok: &str) -> bool {
+pub fn is_meta_token(tok: &str) -> bool {
     if let Some(rest) = tok.strip_prefix('+')
         && !rest.is_empty()
     {
@@ -840,6 +919,46 @@ fn is_meta_token(tok: &str) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn status_is_the_first_status_tag() {
+        let t = super::parse_line("fix it status:in_review status:done").unwrap();
+        assert_eq!(t.status.as_deref(), Some("in_review"));
+        let t = super::parse_line("no column").unwrap();
+        assert_eq!(t.status, None);
+    }
+
+    #[test]
+    fn set_kv_replaces_in_place_and_drops_duplicates() {
+        assert_eq!(
+            super::set_kv("a status:todo b status:done", "status", Some("doing")),
+            "a status:doing b"
+        );
+    }
+
+    #[test]
+    fn set_kv_appends_when_absent() {
+        assert_eq!(
+            super::set_kv("(A) task +x", "status", Some("todo")),
+            "(A) task +x status:todo"
+        );
+    }
+
+    #[test]
+    fn set_kv_none_removes_every_token() {
+        assert_eq!(
+            super::set_kv("a status:todo b status:done", "status", None),
+            "a b"
+        );
+    }
+
+    #[test]
+    fn set_kv_leaves_quoted_values_and_other_keys_alone() {
+        assert_eq!(
+            super::set_kv(r#"a note:"x" mystatus:1"#, "note", Some("y")),
+            r#"a note:"x" mystatus:1 note:y"#
+        );
+    }
+
     use super::*;
 
     #[cfg(unix)]
@@ -936,6 +1055,34 @@ mod tests {
         assert_eq!(t.contexts, vec!["phone"]);
         assert!(!t.done);
         assert_eq!(t.rec, None);
+    }
+
+    #[test]
+    fn parses_due_with_time() {
+        let t = parse_line("Standup due:2026-07-01T14:30 +work").unwrap();
+        assert_eq!(t.due.as_deref(), Some("2026-07-01"));
+        assert_eq!(t.due_time.as_deref(), Some("14:30"));
+        assert_eq!(t.due_display().as_deref(), Some("2026-07-01 14:30"));
+        assert_eq!(serialize(&[t]), "Standup due:2026-07-01T14:30 +work\n");
+
+        let t = parse_line("Standup due:2026-07-01").unwrap();
+        assert_eq!(t.due_time, None);
+        assert_eq!(t.due_display().as_deref(), Some("2026-07-01"));
+    }
+
+    #[test]
+    fn malformed_due_time_keeps_raw_value() {
+        for v in [
+            "2026-07-01T25:00",
+            "2026-07-01T9:30",
+            "2026-07-01T09:30:00",
+            "2026-13-01T09:30",
+            "2026-07-01T09-30",
+        ] {
+            let t = parse_line(&format!("a due:{v}")).unwrap();
+            assert_eq!(t.due.as_deref(), Some(v));
+            assert_eq!(t.due_time, None, "{v}");
+        }
     }
 
     #[test]

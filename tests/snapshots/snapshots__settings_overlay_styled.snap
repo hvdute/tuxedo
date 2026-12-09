@@ -29,8 +29,8 @@ expression: buffer_to_styled(&buf)
 {fg=#c8ccd4 bg=#1a1d23}   hide unknown tags           {/}{fg=#6b7280 bg=#1a1d23}on  (config: hide_unknown_keys){/}{fg=#c8ccd4 bg=#1a1d23}                                      {/}
 {fg=#c8ccd4 bg=#1a1d23}   start in my day             {/}{fg=#6b7280 bg=#1a1d23}off  (config: start_in_my_day){/}{fg=#c8ccd4 bg=#1a1d23}                                       {/}
 {fg=#c8ccd4 bg=#1a1d23}   show blocked in list        {/}{fg=#6b7280 bg=#1a1d23}on  (B to toggle){/}{fg=#c8ccd4 bg=#1a1d23}                                                    {/}
+{fg=#c8ccd4 bg=#1a1d23}   relative dates              {/}{fg=#6b7280 bg=#1a1d23}off  (R to toggle){/}{fg=#c8ccd4 bg=#1a1d23}                                                   {/}
+{fg=#c8ccd4 bg=#1a1d23}   status markers              {/}{fg=#6b7280 bg=#1a1d23}off{/}{fg=#c8ccd4 bg=#1a1d23}                                                                  {/}
 {fg=#c8ccd4 bg=#1a1d23}                                                                                                    {/}
 {fg=#c8ccd4 bg=#1a1d23} {/}{fg=#8aa9c9 bg=#1a1d23 mod=bold}BEHAVIOR{/}{fg=#c8ccd4 bg=#1a1d23}                                                                                           {/}
-{fg=#c8ccd4 bg=#1a1d23}   default sort                {/}{fg=#6b7280 bg=#1a1d23}priority (S to cycle){/}{fg=#c8ccd4 bg=#1a1d23}                                                {/}
-{fg=#c8ccd4 bg=#1a1d23}   group by                    {/}{fg=#6b7280 bg=#1a1d23}follow sort (fg to choose){/}{fg=#c8ccd4 bg=#1a1d23}                                           {/}
 {fg=#1a1d23 bg=#8aa9c9 mod=bold} SETTINGS {/}{bg=#252a33}  {/}{fg=#a8b0bc bg=#252a33}Esc back{/}{bg=#252a33}                                         {/}{fg=#6b7280 bg=#252a33}15 open · 2026-05-06 · tuxedo 2026.8.1 {/}

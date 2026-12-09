@@ -20,7 +20,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
-    let filter_label = header::filter_label(&app.filter, app.view());
+    let filter_label = header::filter_label(&app.filter, |d| app.display_day(d));
     header::render(
         frame,
         header_area,
@@ -50,7 +50,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     // Highlight only the free-text part — a `due:` term filters by date and
     // never appears verbatim in the body.
     let resolved_needle = (!app.filter.search.is_empty())
-        .then(|| filter::resolve_needle(&app.filter.search, app.today()));
+        .then(|| filter::resolve_needle(&app.filter.search, app.today(), app.prefs.search_mode));
     let match_term: Option<&str> = resolved_needle
         .as_ref()
         .and_then(|n| (!n.text.is_empty()).then_some(n.text.as_str()));
@@ -124,17 +124,26 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 selected: app.selection.is_selected(abs),
                 show_line_num: app.prefs.layout.line_num,
                 match_term,
+                search_mode: app.prefs.search_mode,
                 today: app.today(),
+                now: app.now_time(),
                 hidden_keys: &app.prefs.hidden_keys,
                 hide_unknown_keys: app.prefs.hide_unknown_keys,
+                status_markers: app.prefs.status_markers,
+                date_format: app.prefs.date_format.as_deref(),
                 blocked,
+                tree: app.visible_tree()[i],
+                relative_dates: app.prefs.relative_dates,
             };
             if row == app.cursor {
                 cursor_line = Some(lines.len());
                 cursor_header_line = header_line;
             }
             row_index.push((lines.len(), row));
-            lines.push(task_row::build_line(task, opts, theme));
+            lines.push(task_row::ellipsize(
+                task_row::build_line(task, opts, theme),
+                body_area.width,
+            ));
             row += 1;
             if matches!(gk, GroupKey::None) && i != last {
                 for _ in 0..blank {
@@ -199,6 +208,8 @@ fn group_count_key(gk: &GroupKey) -> String {
         GroupKey::ListPriority(Some(c)) => format!("p:{c}"),
         GroupKey::ListPriority(None) => "p:_".to_string(),
         GroupKey::ListDue(b) => format!("d:{}", b.label()),
+        GroupKey::ListStatus(Some(s)) => format!("s:{s}"),
+        GroupKey::ListStatus(None) => "s_".to_string(),
         GroupKey::Done => "done".to_string(),
         // Not produced for List view; encode defensively.
         GroupKey::ArchiveDate(d) => format!("a:{d}"),
@@ -220,6 +231,8 @@ fn group_header<'a>(
         GroupKey::ListPriority(Some(c)) => (format!("PRIORITY {c}"), theme.priority_color(*c)),
         GroupKey::ListPriority(None) => ("NO PRIORITY".to_string(), theme.dim),
         GroupKey::ListDue(b) => (b.label().to_string(), due_bucket_color(theme, *b)),
+        GroupKey::ListStatus(Some(s)) => (filter::status_label(s), theme.accent),
+        GroupKey::ListStatus(None) => ("NO STATUS".to_string(), theme.dim),
         GroupKey::Done => ("DONE".to_string(), theme.done),
         // Defensive fallthrough — not produced under List view.
         GroupKey::ArchiveDate(d) => (d.clone(), theme.accent),

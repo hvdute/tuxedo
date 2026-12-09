@@ -29,8 +29,8 @@ expression: buffer_to_text(&buf)
    hide unknown tags           on  (config: hide_unknown_keys)                                      
    start in my day             off  (config: start_in_my_day)                                       
    show blocked in list        on  (B to toggle)                                                    
+   relative dates              off  (R to toggle)                                                   
+   status markers              off                                                                  
                                                                                                     
  BEHAVIOR                                                                                           
-   default sort                priority (S to cycle)                                                
-   group by                    follow sort (fg to choose)                                           
  SETTINGS   Esc back                                         15 open · 2026-05-06 · tuxedo 2026.8.1

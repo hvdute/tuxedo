@@ -119,7 +119,10 @@ fn editing(app: &App) -> Section {
     (
         "EDITING",
         vec![
-            (keys(app, &[BeginAdd]), "new task".into()),
+            (
+                keys(app, &[BeginAdd, AddSubtask]),
+                "new task / subtask".into(),
+            ),
             (
                 keys(app, &[BeginEdit, BeginEditInsert]),
                 "edit (normal / insert)".into(),
@@ -152,7 +155,10 @@ fn editing(app: &App) -> Section {
                 "add/rm project / issue".into(),
             ),
             (keys(app, &[CopyLine, CopyBody]), "copy line / body".into()),
-            (keys(app, &[Undo]), "undo".into()),
+            (
+                keys(app, &[Undo, Redo, RepeatLast]),
+                "undo / redo / repeat".into(),
+            ),
         ],
     )
 }
@@ -184,8 +190,15 @@ fn view(app: &App) -> Section {
         vec![
             (keys(app, &[BeginSearch]), "fuzzy search".into()),
             (
-                keys(app, &[PickProject, PickContext]),
-                "filter project/context".into(),
+                keys(app, &[PickProject, PickContext, PickDueDate]),
+                "filter proj/ctx/due".into(),
+            ),
+            (
+                keys(
+                    app,
+                    &[PickStatus, StatusNext, StatusPrev, BeginPromptStatus],
+                ),
+                "status filter/move/set".into(),
             ),
             (
                 keys(app, &[PickSavedFilter, SaveCurrentFilter]),
@@ -198,10 +211,16 @@ fn view(app: &App) -> Section {
             ),
             (keys(app, &[ToggleVisual]), "visual / multi-select".into()),
             (keys(app, &[GoList]), "list view".into()),
-            (keys(app, &[ToggleArchiveView]), "archive view".into()),
+            (
+                keys(app, &[ToggleArchiveView, ToggleCalendarView]),
+                "archive / calendar".into(),
+            ),
             (keys(app, &[ArchiveCompleted]), "archive completed".into()),
-            (keys(app, &[ToggleShowDone]), "show done in list".into()),
-            (keys(app, &[ToggleShowFuture]), "show future in list".into()),
+            // One row for two toggles keeps the overlay within its height.
+            (
+                keys(app, &[ToggleShowDone, ToggleShowFuture]),
+                "show done / future".into(),
+            ),
             // One paired row for the two My Day keys keeps the
             // height-bound overlay from growing.
             (
@@ -218,7 +237,10 @@ fn view(app: &App) -> Section {
             ),
             (keys(app, &[OpenThemePicker]), "theme picker".into()),
             (keys(app, &[CycleDensity]), "cycle density".into()),
-            (keys(app, &[ToggleLineNum]), "toggle line numbers".into()),
+            (
+                keys(app, &[ToggleLineNum, ToggleRelativeDates]),
+                "line nums / rel dates".into(),
+            ),
         ],
     )
 }

@@ -82,11 +82,11 @@ fn notes_dir_from(
     home: Option<&std::ffi::OsStr>,
 ) -> PathBuf {
     if let Some(value) = configured.map(str::trim).filter(|s| !s.is_empty()) {
-        return expand_tilde(value, home);
+        return expand_tilde_with_home(value, home);
     }
     if let Some(value) = env_notes_dir.filter(|s| !s.is_empty()) {
         // Tilde-expand the env fallback too, matching the config path.
-        return expand_tilde(&value.to_string_lossy(), home);
+        return expand_tilde_with_home(&value.to_string_lossy(), home);
     }
     if let Some(home) = home {
         return PathBuf::from(home).join("notes");
@@ -133,7 +133,7 @@ fn resolve_template_path(
     if value.is_empty() {
         return None;
     }
-    let expanded = expand_tilde(value, home);
+    let expanded = expand_tilde_with_home(value, home);
     if expanded.is_absolute() {
         Some(expanded)
     } else if let Some(dir) = config_dir {
@@ -196,7 +196,7 @@ fn metadata_lines(task: &Task) -> String {
     if let Some(created) = &task.created_date {
         out.push_str(&format!("- Created: {created}\n"));
     }
-    if let Some(due) = &task.due {
+    if let Some(due) = task.due_display() {
         out.push_str(&format!("- Due: {due}\n"));
     }
     if !task.projects.is_empty() {
@@ -342,7 +342,7 @@ fn substitute(template: &str, vars: &[(&str, String)]) -> Result<String, String>
     Ok(out)
 }
 
-fn expand_tilde(value: &str, home: Option<&std::ffi::OsStr>) -> PathBuf {
+fn expand_tilde_with_home(value: &str, home: Option<&std::ffi::OsStr>) -> PathBuf {
     if value == "~"
         && let Some(home) = home
     {
@@ -350,6 +350,21 @@ fn expand_tilde(value: &str, home: Option<&std::ffi::OsStr>) -> PathBuf {
     }
     if let Some(rest) = value.strip_prefix("~/")
         && let Some(home) = home
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(value)
+}
+
+/// Expand a leading `~` / `~/` to `$HOME`.
+pub fn expand_tilde(value: &str) -> PathBuf {
+    if value == "~"
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home);
+    }
+    if let Some(rest) = value.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
     {
         return PathBuf::from(home).join(rest);
     }

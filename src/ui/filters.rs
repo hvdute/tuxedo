@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, Filter, FilterTarget, View, ordered_unique, ordered_unique_any};
+use crate::app::{App, Filter, FilterSection, FilterTarget, View};
 use crate::core::filter;
 use crate::theme::{InkStyle, Theme};
 
@@ -13,36 +13,29 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     super::fill_bg(frame, area, Style::default().bg(theme.panel.color));
     app.filters_rect.set(area);
 
-    // Count from the view's own source: `+project` / `@context` rows over
-    // `done.txt` must list what the archive actually holds. The archive is
-    // all-done, so it needs the done-inclusive tally.
-    let source = app.filter_source();
+    // Archive view lists done.txt's tags: its filter narrows done.txt.
+    let projects = app.view_tag_counts(|t| &t.projects);
+    let mut contexts = app.view_tag_counts(|t| &t.contexts);
+    // Fork: failure is recorded on completion, so the live tally drops
+    // `@failed` the instant `X` writes it; fold the done-inclusive row in.
+    // My Day membership is a `myday:` value, not a `@today` tag, so inject
+    // the `@today` row too (list view only — the archive ignores My Day).
     let archive = app.view() == View::Archive;
-    let projects = if archive {
-        ordered_unique_any(source, |t| &t.projects)
-    } else {
-        ordered_unique(source, |t| &t.projects)
-    };
-    let mut contexts = if archive {
-        ordered_unique_any(source, |t| &t.contexts)
-    } else {
-        ordered_unique(source, |t| &t.contexts)
-    };
-    // Failure is recorded on completion, so the live tally above would drop
-    // `@failed` as soon as `X` writes it. Fold in the done-inclusive row.
-    filter::ensure_failed_row(source, &mut contexts);
-    // My Day membership is a `myday:` value, not a `@today` tag, so a
-    // hand-edited line can be on today's list without the context. Inject the
-    // row anyway: the sidebar is where "which view am I in" is answered, and a
-    // selected row is only meaningful if it's visible. The archive ignores
-    // My Day entirely, so it gets no row.
+    filter::ensure_failed_row(
+        if archive {
+            app.archive().tasks()
+        } else {
+            app.tasks()
+        },
+        &mut contexts,
+    );
     if !archive {
         let my_day_count = app
             .tasks()
             .iter()
             .filter(|t| !t.done && t.myday.as_deref() == Some(app.today()))
             .count();
-        ensure_today_row(&mut contexts, app.filter.my_day, my_day_count);
+        ensure_today_row(&mut contexts, app.filter().my_day, my_day_count);
     }
 
     let mut lines: Vec<Line> = Vec::new();
@@ -54,94 +47,110 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().ink(theme.dim).add_modifier(Modifier::BOLD),
         )],
     ));
-    lines.push(line_pad(theme, vec![Span::raw(" ")]));
-    lines.push(line_pad(
-        theme,
-        vec![Span::styled(
-            " PROJECTS",
-            Style::default()
-                .ink(theme.filters_projects_heading())
-                .add_modifier(Modifier::BOLD),
-        )],
-    ));
-    if projects.is_empty() {
-        lines.push(hint_row(theme, "+project", theme.project.color));
-    } else {
-        for (name, count) in &projects {
-            let active = app.filter.project.as_deref() == Some(name.as_str());
-            row_index.push((lines.len(), FilterTarget::Project(name.clone())));
-            lines.push(filter_row(
-                theme,
-                "+",
-                name,
-                *count,
-                active,
-                theme.project.color,
-            ));
-        }
-    }
-    lines.push(line_pad(theme, vec![Span::raw(" ")]));
-    lines.push(line_pad(
-        theme,
-        vec![Span::styled(
-            " CONTEXTS",
-            Style::default()
-                .ink(theme.filters_contexts_heading())
-                .add_modifier(Modifier::BOLD),
-        )],
-    ));
-    if contexts.is_empty() {
-        lines.push(hint_row(theme, "@context", theme.context.color));
-    } else {
-        for (name, count) in &contexts {
-            let active = context_is_active(app.filter(), name);
-            row_index.push((lines.len(), FilterTarget::Context(name.clone())));
-            lines.push(filter_row(
-                theme,
-                "@",
-                name,
-                *count,
-                active,
-                theme.context.color,
-            ));
-        }
-    }
-
-    let saved = app.saved_filters();
-    if !saved.is_empty() {
-        lines.push(line_pad(theme, vec![Span::raw(" ")]));
-        lines.push(line_pad(
-            theme,
-            vec![Span::styled(
-                " SAVED",
-                Style::default()
-                    .ink(theme.filters_saved_heading())
-                    .add_modifier(Modifier::BOLD),
-            )],
-        ));
-        let today = app.today();
-        let default_filter = Filter::default();
-        for f in saved {
-            let active = app.filter().search == f.query;
-            // Same predicate the list view uses, so a saved `due:` query
-            // counts by date range instead of its own literal text.
-            let needle = filter::resolve_needle(&f.query, today);
-            let count = app
-                .filter_source()
-                .iter()
-                .filter(|t| {
-                    (archive || !t.done)
-                        && filter::passes_user_filter(t, &default_filter, Some(&needle))
-                })
-                .count();
-            lines.push(filter_row(
-                theme,
-                "",
-                &f.name,
-                count,
-                active,
-                theme.filters_saved().color,
-            ));
+    for section in &app.prefs.filter_sections {
+        match section {
+            FilterSection::Projects => {
+                lines.push(line_pad(theme, vec![Span::raw(" ")]));
+                lines.push(heading(
+                    theme,
+                    " PROJECTS",
+                    theme.filters_projects_heading(),
+                ));
+                if projects.is_empty() {
+                    lines.push(hint_row(theme, "+project", theme.project.color));
+                } else {
+                    for (name, count) in &projects {
+                        let active = app.filter.projects.contains(name);
+                        row_index.push((lines.len(), FilterTarget::Project(name.clone())));
+                        lines.push(filter_row(
+                            theme,
+                            "+",
+                            name,
+                            *count,
+                            active,
+                            theme.project.color,
+                        ));
+                    }
+                }
+            }
+            FilterSection::Contexts => {
+                lines.push(line_pad(theme, vec![Span::raw(" ")]));
+                lines.push(heading(
+                    theme,
+                    " CONTEXTS",
+                    theme.filters_contexts_heading(),
+                ));
+                if contexts.is_empty() {
+                    lines.push(hint_row(theme, "@context", theme.context.color));
+                } else {
+                    for (name, count) in &contexts {
+                        let active = context_is_active(app.filter(), name);
+                        row_index.push((lines.len(), FilterTarget::Context(name.clone())));
+                        lines.push(filter_row(
+                            theme,
+                            "@",
+                            name,
+                            *count,
+                            active,
+                            theme.context.color,
+                        ));
+                    }
+                }
+            }
+            FilterSection::Statuses => {
+                // Board order, literal tags only — the same values `fm`
+                // cycles. Hidden until some task carries a `status:` tag.
+                let statuses = app.view_status_counts();
+                if statuses.is_empty() {
+                    continue;
+                }
+                lines.push(line_pad(theme, vec![Span::raw(" ")]));
+                lines.push(heading(theme, " STATUSES", theme.accent));
+                for (name, count) in statuses {
+                    let active = app.filter.statuses.iter().any(|s| s == name);
+                    row_index.push((lines.len(), FilterTarget::Status(name.to_string())));
+                    lines.push(filter_row(
+                        theme,
+                        "",
+                        name,
+                        count,
+                        active,
+                        theme.accent.color,
+                    ));
+                }
+            }
+            FilterSection::Saved => {
+                // Saved filters can't be picked in the archive, so hide them there.
+                let saved = app.saved_filters();
+                if saved.is_empty() || app.view() != View::List {
+                    continue;
+                }
+                lines.push(line_pad(theme, vec![Span::raw(" ")]));
+                lines.push(heading(theme, " SAVED", theme.filters_saved_heading()));
+                let today = app.today();
+                let default_filter = Filter::default();
+                for f in saved {
+                    let active = app.filter().search == f.query;
+                    // Same predicate the list view uses, so a saved `due:` query
+                    // counts by date range instead of its own literal text.
+                    let needle = filter::resolve_needle(&f.query, today, app.prefs.search_mode);
+                    let count = app
+                        .tasks()
+                        .iter()
+                        .filter(|t| {
+                            !t.done && filter::passes_user_filter(t, &default_filter, Some(&needle))
+                        })
+                        .count();
+                    lines.push(filter_row(
+                        theme,
+                        "",
+                        &f.name,
+                        count,
+                        active,
+                        theme.filters_saved().color,
+                    ));
+                }
+            }
         }
     }
 
@@ -155,7 +164,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 /// filter, or it is `@today` while the My Day view is on. My Day is a view of
 /// `@today`, so the sidebar shows it selected instead of a separate banner.
 fn context_is_active(filter: &Filter, name: &str) -> bool {
-    filter.context.as_deref() == Some(name) || (filter.my_day && name == "today")
+    filter.contexts.iter().any(|c| c == name) || (filter.my_day && name == "today")
 }
 
 /// Add a `@today` row (with `count` tasks) when My Day is active but no task
@@ -202,6 +211,16 @@ fn hint_row<'a>(theme: &Theme, token: &'a str, token_color: ratatui::style::Colo
     .style(Style::default().bg(theme.panel.color))
 }
 
+fn heading<'a>(theme: &Theme, label: &'a str, ink: crate::theme::Ink) -> Line<'a> {
+    line_pad(
+        theme,
+        vec![Span::styled(
+            label,
+            Style::default().ink(ink).add_modifier(Modifier::BOLD),
+        )],
+    )
+}
+
 fn line_pad<'a>(theme: &Theme, spans: Vec<Span<'a>>) -> Line<'a> {
     Line::from(spans).style(Style::default().bg(theme.panel.color))
 }
@@ -213,7 +232,7 @@ mod tests {
 
     fn filter(context: Option<&str>, my_day: bool) -> Filter {
         Filter {
-            context: context.map(String::from),
+            contexts: context.into_iter().map(String::from).collect(),
             my_day,
             ..Filter::default()
         }

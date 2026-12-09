@@ -7,8 +7,8 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use ratatui::layout::Rect;
 
 use crate::config::Config;
+use crate::core::Store;
 use crate::core::outcome::{DrainReport, Reconcile};
-use crate::core::{Store, TagKind};
 use crate::note;
 use crate::serve::{self, ShareInfo};
 use crate::theme::{self, Theme};
@@ -16,6 +16,7 @@ use crate::todo::Task;
 
 mod autocomplete;
 mod bulk;
+mod calendar;
 mod chord;
 mod count;
 mod draft;
@@ -25,6 +26,7 @@ mod mutations;
 pub mod palette;
 mod picker;
 mod prefs;
+mod repeat;
 mod saved;
 mod selection;
 mod types;
@@ -33,12 +35,15 @@ mod visibility;
 #[cfg(test)]
 mod grouping_tests;
 #[cfg(test)]
+mod subtask_tests;
+#[cfg(test)]
 pub(crate) mod test_support;
 
 pub use crate::core::Archive;
 pub use crate::core::History;
 pub use crate::core::filter::{ListDueBucket, ordered_unique, ordered_unique_any};
 pub use autocomplete::{ActiveToken, AutocompleteTarget, TokenKind, active_token};
+pub use calendar::{last_of_month, month_grid};
 pub use chord::Chord;
 pub use count::Count;
 pub use draft::{DialogInputMode, DraftCursor, DraftState};
@@ -52,10 +57,10 @@ pub use palette::CommandPaletteState;
 pub use prefs::{Layout, Prefs};
 pub use selection::Selection;
 pub use types::{
-    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, GroupBy, LEADER_WINDOW,
-    Mode, SavedFilter, Sort, UNDO_LIMIT, View,
+    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterOrder, FilterSection,
+    FilterTarget, GroupBy, LEADER_WINDOW, Mode, SavedFilter, Sort, UNDO_LIMIT, View,
 };
-pub use visibility::{GroupKey, Row};
+pub use visibility::{GroupKey, Row, TreePos};
 
 /// File and optional 1-based line to open in the user's editor after the
 /// TUI temporarily restores the terminal.
@@ -103,6 +108,10 @@ pub struct App {
     /// flash messages and refresh the visible cache); read via `tasks()`,
     /// `archive()`, `task_raw()`, etc.
     pub(crate) store: Store,
+    /// Wall-clock `HH:MM` used to flag timed `due:` values as overdue once
+    /// their time passes. Starts at `00:00`; the run loop keeps it current
+    /// via [`App::refresh_now_time`].
+    now_time: String,
     /// Crate-private: writing here would not invalidate `visible_cache`.
     /// Read via `view()`; mutate via `set_view()`.
     pub(crate) view: View,
@@ -112,18 +121,16 @@ pub struct App {
     /// Per-view saved cursor, indexed by `View::idx()`. `set_view` snapshots
     /// the outgoing view's cursor here and restores the incoming view's, so
     /// each view remembers where the user last was.
-    pub(crate) view_cursor: [usize; 2],
+    pub(crate) view_cursor: [usize; 3],
     /// Crate-private: same reason as `view` — `visible_cache` would drift.
     /// Read via `filter()`; mutate via `set_search`/`set_project`/etc.
     pub(crate) filter: Filter,
+    /// The inactive view's filter. List and Archive keep separate filters
+    /// (`set_view` swaps this with `filter`), so filtering done.txt never
+    /// clobbers the list filter and vice versa.
+    inactive_filter: Filter,
     pub draft: DraftState,
     pub selection: Selection,
-    /// Set when `c` / `+` opens a tag prompt from Visual mode with a non-empty
-    /// selection: the prompt's submit then applies to the whole selection
-    /// instead of the task under the cursor. Cleared on submit, on the
-    /// prompt's Esc path, and on a reload-from-disk. `None` for single-task
-    /// prompts.
-    pub pending_bulk_tag: Option<TagKind>,
     flash_state: Flash,
     pub chord: Chord,
     pub count: Count,
@@ -143,6 +150,8 @@ pub struct App {
     /// Parallel to `visible_cache`: `visible_blocked[i]` is true when the row
     /// is blocked by an undone `p:` child. Always false in Archive.
     visible_blocked: Vec<bool>,
+    /// Parallel to `visible_cache`: where each row sits in the subtask tree.
+    visible_tree: Vec<visibility::TreePos>,
     /// Cursor stops in display order: every visible task, except that a
     /// collapsed group contributes a single folded row instead of its tasks.
     /// Without collapsed groups this mirrors `visible_cache` one-to-one.
@@ -152,6 +161,9 @@ pub struct App {
     /// Effective grouping the collapsed set was recorded under; a different
     /// grouping has different groups, so the set is dropped when it changes.
     collapsed_under: GroupBy,
+    /// `id:` values of parents whose subtasks are folded with `za`. Keyed by
+    /// id rather than index so a fold survives edits that shift lines.
+    collapsed_parents: Vec<String>,
     /// Highlighted row in the `fg` grouping picker.
     pub grouping_pick_idx: usize,
     /// Mode to return to when the grouping picker closes (Normal or Settings).
@@ -176,21 +188,29 @@ pub struct App {
     /// `filter.search` so duplicate queries don't strand j/k. Only
     /// meaningful while `Mode::PickSavedFilter`; re-seeded on each open.
     saved_pick_idx: usize,
+    /// Values pinned with `space` in the `fp`/`fc` picker; they stay in the
+    /// filter while j/k move the previewed value. Empty outside the pickers.
+    pick_pinned: Vec<String>,
+    /// Value the `fp`/`fc` picker currently previews (and `r` renames).
+    pick_current: Option<String>,
+    /// Mode a `+`/`c`/`#` prompt returns to on Enter/Esc, so a prompt opened
+    /// from Visual applies to the selection and keeps Visual on cancel.
+    prompt_prior: Mode,
     pub command_palette: CommandPaletteState,
     /// Vertical scroll offset (rows from the top of the line list) for each
     /// view, keyed by `View::idx()`. Updated at render time via `Cell` so the
     /// renderer can keep the cursor row visible without taking `&mut self`.
-    pub(crate) view_scroll: [Cell<u16>; 2],
+    pub(crate) view_scroll: [Cell<u16>; 3],
     /// Screen rect of the last-rendered task-list body for the view at
     /// `View::idx()`. Set at render time via `Cell` (same pattern as
     /// `view_scroll`) so a later mouse click can be tested against where
     /// rows actually landed on screen.
-    pub(crate) view_body_rect: [Cell<Rect>; 2],
+    pub(crate) view_body_rect: [Cell<Rect>; 3],
     /// Sparse `(rendered line, cursor index)` pairs recorded for the last
     /// render of each view, keyed by `View::idx()`. Only lines that are
     /// task rows appear — blank/group-header lines are absent. Mouse click
     /// handling looks up the clicked line here to find which task it hit.
-    pub(crate) view_row_index: [RefCell<Vec<(usize, usize)>>; 2],
+    pub(crate) view_row_index: [RefCell<Vec<(usize, usize)>>; 3],
     /// Screen rect of the last-rendered left sidebar (filters list), for
     /// mapping a click back to the project/context row it landed on.
     pub(crate) filters_rect: Cell<Rect>,
@@ -207,6 +227,9 @@ pub struct App {
     /// First visible row of the help overlay; see [`App::help_scroll`].
     /// A `Cell` because the renderer clamps it to the content height.
     help_scroll: Cell<u16>,
+    /// Width of the add/edit dialog's wrapped input at the last render, so
+    /// `↑`/`↓` move between the rows on screen. 0 before the first render.
+    pub dialog_input_w: Cell<u16>,
     /// Handle to the in-TUI capture server. `None` until the first time
     /// the user presses `s` (or invokes "show capture QR" from the
     /// palette). Once bound, the entry stays for the rest of the
@@ -229,6 +252,12 @@ pub struct App {
     /// Theme index captured when the theme picker opened, so cancel
     /// can restore it.
     theme_pick_orig: usize,
+    /// Day selected in the calendar view. Starts on today and survives
+    /// switching views, so returning from an Enter-filtered list lands on
+    /// the same day.
+    calendar_day: chrono::NaiveDate,
+    /// Last change `.` replays; `None` until a repeatable change is made.
+    last_change: Option<repeat::Repeatable>,
 }
 
 impl App {
@@ -259,6 +288,8 @@ impl App {
                 .as_deref(),
         );
         store.set_hooks(cfg.hooks.clone());
+        store.set_complete_parent_with_subtasks(cfg.complete_parent_with_subtasks.unwrap_or(false));
+        store.set_track_updated(cfg.track_updated.unwrap_or(false));
         let saved_filters = cfg
             .filters
             .iter()
@@ -271,20 +302,23 @@ impl App {
         // startup filter still needs to read one field.
         let prefs = Prefs::from_config(cfg);
         let start_my_day = prefs.start_in_my_day;
+        let calendar_day =
+            chrono::NaiveDate::parse_from_str(store.today(), "%Y-%m-%d").unwrap_or_default();
         let mut app = Self {
             store,
+            now_time: "00:00".to_string(),
             view: View::List,
             mode: Mode::Normal,
             prefs,
             cursor: 0,
-            view_cursor: [0; 2],
+            view_cursor: [0; 3],
             filter: Filter {
                 my_day: start_my_day,
                 ..Filter::default()
             },
+            inactive_filter: Filter::default(),
             draft: DraftState::default(),
             selection: Selection::default(),
-            pending_bulk_tag: None,
             flash_state: Flash::default(),
             chord: Chord::default(),
             count: Count::default(),
@@ -295,9 +329,11 @@ impl App {
             visible_cache: Vec::new(),
             visible_groups: Vec::new(),
             visible_blocked: Vec::new(),
+            visible_tree: Vec::new(),
             rows: Vec::new(),
             collapsed: Vec::new(),
             collapsed_under: GroupBy::None,
+            collapsed_parents: Vec::new(),
             grouping_pick_idx: 0,
             grouping_pick_prior: Mode::Normal,
             latest_version: None,
@@ -305,21 +341,27 @@ impl App {
             saved_filters,
             saved_pick_restore: None,
             saved_pick_idx: 0,
+            pick_pinned: Vec::new(),
+            pick_current: None,
+            prompt_prior: Mode::Normal,
             command_palette: CommandPaletteState::default(),
-            view_scroll: [Cell::new(0), Cell::new(0)],
-            view_body_rect: [Cell::new(Rect::default()), Cell::new(Rect::default())],
-            view_row_index: [RefCell::new(Vec::new()), RefCell::new(Vec::new())],
+            view_scroll: std::array::from_fn(|_| Cell::new(0)),
+            view_body_rect: std::array::from_fn(|_| Cell::new(Rect::default())),
+            view_row_index: std::array::from_fn(|_| RefCell::new(Vec::new())),
             filters_rect: Cell::new(Rect::default()),
             filters_row_index: RefCell::new(Vec::new()),
             detail_rect: Cell::new(Rect::default()),
             detail_token_index: RefCell::new(Vec::new()),
             help_scroll: Cell::new(0),
+            dialog_input_w: Cell::new(0),
             share: None,
             note_settings,
             pending_editor_target: None,
             pending_link: None,
             pending_editor_task: None,
             theme_pick_orig: 0,
+            calendar_day,
+            last_change: None,
         };
         app.recompute_visible();
         app
@@ -334,8 +376,13 @@ impl App {
     pub fn open_file(&mut self, file_path: PathBuf, done_path: PathBuf, body: String) {
         let today = self.store.today().to_string();
         let hooks = self.store.hooks();
+        let track_updated = self.store.track_updated();
+        let complete_parents = self.store.complete_parent_with_subtasks();
         self.store = Store::new_with_done(file_path.clone(), done_path, body, today);
         self.store.set_hooks(hooks);
+        self.store.set_track_updated(track_updated);
+        self.store
+            .set_complete_parent_with_subtasks(complete_parents);
         self.file_path = file_path;
         self.cursor = 0;
         self.recompute_visible();
@@ -344,13 +391,11 @@ impl App {
     /// Idempotent: bind the capture server on first call, then store
     /// the [`ShareInfo`] so subsequent calls just re-show the overlay.
     ///
-    /// First-call behavior: if the user has a persisted token + port in
-    /// config, reuse them so phone bookmarks survive across sessions.
-    /// Otherwise, generate a fresh token, let the OS pick a port, and
-    /// write both back to the config. If the persisted port is taken
-    /// (another tuxedo instance on the same machine, say), fall back to
-    /// an OS-assigned port and rewrite the config so the next session
-    /// starts fresh.
+    /// First-call behavior: when a background `tuxedo serve` is already
+    /// capturing into this file, show its QR instead of binding a second
+    /// server. Otherwise bind via [`serve::start_with_config`] (persisted
+    /// token + port, OS-assigned fallback) and write both back to config so
+    /// phone bookmarks survive across sessions.
     pub fn ensure_share_started(&mut self) -> Result<&ShareInfo, String> {
         // Two-step to dodge stable's lack of Polonius: do the bind work
         // first (which needs `&mut self`), then the unconditional final
@@ -366,28 +411,12 @@ impl App {
     }
 
     fn bind_share(&mut self) -> Result<ShareInfo, String> {
-        let cfg = Config::load();
-        let token = match cfg.share_token {
-            Some(t) => t,
-            None => serve::net::generate_token().map_err(|e| format!("token: {e}"))?,
-        };
-        let requested_port = cfg.share_port.unwrap_or(0);
-        let info = match serve::start(self.file_path.clone(), token.clone(), requested_port) {
-            Ok(info) => info,
-            Err(_) if requested_port != 0 => {
-                // Configured port is taken — fall back to OS-assigned.
-                serve::start(self.file_path.clone(), token.clone(), 0)
-                    .map_err(|e| format!("bind: {e}"))?
-            }
-            Err(e) => return Err(format!("bind: {e}")),
-        };
-        // Persist token + port back to config so phone bookmarks survive.
-        // Load fresh first so we don't clobber any prefs the user has
-        // toggled since this App was constructed.
-        let mut to_save = Config::load();
-        to_save.share_token = Some(info.token.clone());
-        to_save.share_port = Some(info.port);
-        if let Err(e) = to_save.save() {
+        if let Some(info) = serve::daemon::share_for(&self.file_path) {
+            return Ok(info);
+        }
+        let info =
+            serve::start_with_config(self.file_path.clone()).map_err(|e| format!("{e:#}"))?;
+        if let Err(e) = serve::persist(&info) {
             self.flash(format!("share config save failed: {e}"));
         }
         Ok(info)
@@ -532,6 +561,41 @@ impl App {
         self.store.tasks()
     }
 
+    /// Task source of the active view: `archive().tasks()` in Archive view,
+    /// `tasks()` otherwise. `cur_abs()` and the filter apply to this slice.
+    pub fn view_tasks(&self) -> &[Task] {
+        match self.view {
+            View::Archive => self.store.archive().tasks(),
+            View::List | View::Calendar => self.store.tasks(),
+        }
+    }
+
+    /// Projects or contexts of the active view with counts, ordered like the
+    /// sidebar (`filter_order`): open tasks in List (and Calendar) view,
+    /// every done.txt task in Archive view.
+    pub fn view_tag_counts(&self, pick: fn(&Task) -> &Vec<String>) -> Vec<(String, usize)> {
+        let order = self.prefs.filter_order;
+        match self.view {
+            View::Archive => {
+                crate::core::filter::count_ordered(self.store.archive().tasks(), order, pick)
+            }
+            View::List | View::Calendar => ordered_unique(self.store.tasks(), order, pick),
+        }
+    }
+
+    /// Literal `status:` values of the active view with counts, in board
+    /// order: open tasks in List (and Calendar) view, every done.txt task in
+    /// Archive view. Feeds the STATUSES sidebar and the `fm` picker.
+    pub fn view_status_counts(&self) -> Vec<(&str, usize)> {
+        let statuses = &self.prefs.statuses;
+        match self.view {
+            View::Archive => statuses.counts(self.store.archive().tasks()),
+            View::List | View::Calendar => {
+                statuses.counts(self.store.tasks().iter().filter(|t| !t.done))
+            }
+        }
+    }
+
     /// Read-only view of the archived (`done.txt`) tasks.
     pub fn archive(&self) -> &Archive {
         self.store.archive()
@@ -551,6 +615,35 @@ impl App {
     /// The cached "today" (ISO `YYYY-MM-DD`) the store resolves dates against.
     pub fn today(&self) -> &str {
         self.store.today()
+    }
+
+    /// A `YYYY-MM-DD` day as task rows show it: the relative label when
+    /// relative dates are on and it is near, else the configured
+    /// `date_format` (ISO when unset).
+    pub fn display_day(&self, date: &str) -> String {
+        crate::ui::task_row::format_due(
+            date,
+            None,
+            self.today(),
+            self.prefs.relative_dates,
+            self.prefs.date_format.as_deref(),
+        )
+        .unwrap_or_else(|| date.to_string())
+    }
+
+    /// The cached wall-clock time (`HH:MM`) rows use to flag timed dues.
+    pub fn now_time(&self) -> &str {
+        &self.now_time
+    }
+
+    /// Update the cached wall-clock time. Returns `true` iff it changed, so
+    /// the caller redraws (at most once a minute).
+    pub fn refresh_now_time(&mut self, now: String) -> bool {
+        if self.now_time == now {
+            return false;
+        }
+        self.now_time = now;
+        true
     }
 
     pub fn queue_editor_path(&mut self, path: PathBuf) {
@@ -624,11 +717,7 @@ impl App {
     /// Task under the cursor, resolved against the active view's source:
     /// `archive.tasks()` in Archive view, `tasks` otherwise.
     pub fn cur_task(&self) -> Option<&Task> {
-        let i = self.cur_abs()?;
-        match self.view {
-            View::Archive => self.store.archive().tasks().get(i),
-            _ => self.store.tasks().get(i),
-        }
+        self.view_tasks().get(self.cur_abs()?)
     }
 
     /// Pump archive state (startup loader + external `done.txt` edits). Returns
@@ -726,25 +815,24 @@ impl App {
         self.detail_rect.get()
     }
 
-    /// Apply `target`'s filter if it isn't already active, otherwise clear
-    /// it.The toggle behind both sidebar and detail-pane filter clicks.
+    /// Add `target` to the active project/context/status filter, or remove
+    /// it when it's already selected. The toggle behind both sidebar and
+    /// detail-pane filter clicks; several projects (or contexts, or statuses)
+    /// can be active at once.
     pub fn toggle_filter_target(&mut self, target: FilterTarget) {
-        match target {
-            FilterTarget::Project(name) => {
-                if self.filter.project.as_deref() == Some(name.as_str()) {
-                    self.set_project_filter(None);
-                } else {
-                    self.set_project_filter(Some(name));
-                }
+        let (selected, name) = match target {
+            FilterTarget::Project(name) => (&mut self.filter.projects, name),
+            FilterTarget::Context(name) => (&mut self.filter.contexts, name),
+            FilterTarget::Status(name) => (&mut self.filter.statuses, name),
+        };
+        match selected.iter().position(|n| *n == name) {
+            Some(i) => {
+                selected.remove(i);
             }
-            FilterTarget::Context(name) => {
-                if self.filter.context.as_deref() == Some(name.as_str()) {
-                    self.set_context_filter(None);
-                } else {
-                    self.set_context_filter(Some(name));
-                }
-            }
+            None => selected.push(name),
         }
+        self.cursor = 0;
+        self.recompute_visible();
     }
 
     /// Switch top-level view. Recomputes the cache so the next frame reflects
@@ -755,6 +843,10 @@ impl App {
             return;
         }
         self.view_cursor[self.view.idx()] = self.cursor;
+        // The archive keeps its own filter; the list and calendar share one.
+        if (self.view == View::Archive) != (view == View::Archive) {
+            std::mem::swap(&mut self.filter, &mut self.inactive_filter);
+        }
         self.view = view;
         self.recompute_visible();
         self.cursor = self.view_cursor[view.idx()];
@@ -779,16 +871,16 @@ impl App {
         self.recompute_visible();
     }
 
-    /// Set or clear the active project filter. `None` removes it.
+    /// Replace the project filter with `project`. `None` removes it.
     pub fn set_project_filter(&mut self, project: Option<String>) {
-        self.filter.project = project;
+        self.filter.projects = project.into_iter().collect();
         self.cursor = 0;
         self.recompute_visible();
     }
 
-    /// Set or clear the active context filter. `None` removes it.
+    /// Replace the context filter with `context`. `None` removes it.
     pub fn set_context_filter(&mut self, context: Option<String>) {
-        self.filter.context = context;
+        self.filter.contexts = context.into_iter().collect();
         self.cursor = 0;
         self.recompute_visible();
     }
@@ -832,7 +924,6 @@ impl App {
     pub(crate) fn on_reload(&mut self) {
         self.selection.clear();
         self.selection.exit_edit();
-        self.pending_bulk_tag = None;
         self.recompute_visible();
         self.clamp_cursor();
         self.flash("file changed on disk — reloaded");
@@ -900,6 +991,11 @@ impl App {
     /// layout changes take effect immediately.
     pub fn reload_config(&mut self, new_cfg: Config) {
         self.store.set_hooks(new_cfg.hooks.clone());
+        self.store.set_complete_parent_with_subtasks(
+            new_cfg.complete_parent_with_subtasks.unwrap_or(false),
+        );
+        self.store
+            .set_track_updated(new_cfg.track_updated.unwrap_or(false));
         self.prefs = Prefs::from_config(new_cfg.clone());
         self.saved_filters = new_cfg
             .filters

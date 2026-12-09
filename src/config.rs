@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 use toml_edit::{Document, DocumentMut, Item, Table, TableLike, Value};
 
 use crate::app::WeekStart;
-use crate::app::{Density, GroupBy, Sort};
+use crate::app::{Density, FilterOrder, FilterSection, GroupBy, Sort};
 use crate::hooks::HookConfig;
+use crate::search::SearchMode;
 use crate::theme::ColorMode;
 
 /// Archive (done.txt) tags offered by autocomplete.
@@ -76,6 +77,8 @@ pub struct Config {
     pub show_done: Option<bool>,
     pub show_future: Option<bool>,
     pub show_blocked: Option<bool>,
+    /// Render `due:`/`t:` dates as relative labels (`today`, `in 3d`, …).
+    pub relative_dates: Option<bool>,
     /// 64-character lowercase-hex token gating the in-TUI capture server.
     /// Persisted across sessions so phone bookmarks survive a relaunch.
     /// Stored on disk; only meaningful for LAN access, but flagged here
@@ -150,12 +153,126 @@ pub struct Config {
     /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
     /// `priorities = "A, B, C"`.
     pub priorities: Vec<char>,
+    /// Whether completing the last open subtask (a task carrying `p:N`)
+    /// also completes its parent (`id:N`). Defaults to `false`. Serialized
+    /// as `complete_parent_with_subtasks = true`.
+    pub complete_parent_with_subtasks: Option<bool>,
+    /// Whether rewriting an existing task (edit, priority, tags,
+    /// reschedule, complete, …) stamps it with `updated:<today>`. Creation
+    /// and archive moves never do. Defaults to `false`. Serialized as
+    /// `track_updated = true`.
+    pub track_updated: Option<bool>,
+    /// How bracket status markers (`[ ]`, `[x]`, `[!]`, ...) in task text are
+    /// colored. `None` means off. Serialized as `status_markers = "fg"`.
+    pub status_markers: Option<StatusMarkers>,
+    /// Order of projects/contexts in the filters sidebar and the `fp`/`fc`
+    /// pickers. `None` means `count`. Serialized as `filter_order = alpha`.
+    pub filter_order: Option<FilterOrder>,
+    /// Filters sidebar section order, normalized by
+    /// [`FilterSection::parse_list`] (always all four sections, or empty
+    /// for unset). Serialized as `filter_sections = saved, projects, contexts`.
+    pub filter_sections: Vec<FilterSection>,
+    /// How `/` search, saved filters and `tuxedo ls` terms match free text.
+    /// `None` means fuzzy. Serialized as `search_mode = "substring"`.
+    pub search_mode: Option<SearchMode>,
     /// Color depth: `auto` (default), `truecolor`, or `256`. Read once at
     /// startup. Serialized as `color_mode = "256"`.
     pub color_mode: Option<ColorMode>,
+    /// chrono strftime pattern used to display dates (due, created,
+    /// archive headers). Display-only: todo.txt stays ISO. `None` keeps
+    /// the ISO `%Y-%m-%d` default. An invalid pattern is kept here so it
+    /// round-trips, but `Prefs` falls back to ISO and reports it (see
+    /// [`validate_date_format`]). Serialized as `date_format = "%d.%m.%Y"`.
+    pub date_format: Option<String>,
+    /// Board column order for the `status:` tag. Comma-separated, each
+    /// entry slugged (`in progress` → `in_progress`), blanks dropped. Empty
+    /// means unset; `Prefs` falls back to the built-in five columns.
+    /// Serialized as `statuses = backlog, todo, done`.
+    pub statuses: Vec<String>,
+    /// Column untagged tasks display under. Serialized as
+    /// `default_status = backlog`.
+    pub default_status: Option<String>,
+    /// Column that means "done": `x` and moves into/out of it keep
+    /// completion and `status:` in sync. Serialized as `done_status = done`.
+    pub done_status: Option<String>,
+    /// Default directory for `tuxedo sync-vdir`: a vdir of `.ics` task files
+    /// kept in sync with a CalDAV server by pimsync or vdirsyncer. A leading
+    /// `~` is expanded. Serialized as `vdir = "~/.local/share/tasks/personal"`.
+    pub vdir: Option<String>,
+}
+
+/// The ISO display format used when `date_format` is unset or invalid.
+pub const DEFAULT_DATE_FORMAT: &str = "%Y-%m-%d";
+
+/// Check that `fmt` can format a calendar date. Rejects unknown specifiers
+/// (chrono `Item::Error`) and time-only fields like `%H`, both of which
+/// would make chrono's `Display` fail (and `to_string` panic) at render.
+pub fn validate_date_format(fmt: &str) -> Result<(), String> {
+    use chrono::format::{Item, StrftimeItems};
+    if StrftimeItems::new(fmt).any(|i| matches!(i, Item::Error)) {
+        return Err(format!("invalid date_format {fmt:?}"));
+    }
+    let sample = chrono::NaiveDate::from_ymd_opt(2026, 1, 31).expect("valid date");
+    let mut out = String::new();
+    write!(out, "{}", sample.format(fmt))
+        .map_err(|_| format!("date_format {fmt:?} needs a time, not just a date"))
+}
+
+/// Render an ISO `YYYY-MM-DD` date with `fmt` (already validated). `None`,
+/// or a value that isn't an ISO date, is returned unchanged.
+pub fn display_date<'a>(iso: &'a str, fmt: Option<&str>) -> Cow<'a, str> {
+    let Some(fmt) = fmt else {
+        return Cow::Borrowed(iso);
+    };
+    match chrono::NaiveDate::parse_from_str(iso, DEFAULT_DATE_FORMAT) {
+        Ok(d) => Cow::Owned(d.format(fmt).to_string()),
+        Err(_) => Cow::Borrowed(iso),
+    }
+}
+
+/// Rendering mode for bracket status markers in task rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StatusMarkers {
+    /// Markers render as plain text.
+    #[default]
+    Off,
+    /// Marker characters take the marker color.
+    Fg,
+    /// Marker gets a colored background.
+    Bg,
+}
+
+impl StatusMarkers {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fg => "fg",
+            Self::Bg => "bg",
+        }
+    }
+}
+
+impl std::str::FromStr for StatusMarkers {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "off" => Ok(Self::Off),
+            "fg" => Ok(Self::Fg),
+            "bg" => Ok(Self::Bg),
+            _ => Err(()),
+        }
+    }
 }
 
 impl Config {
+    /// The `done_status` in effect: the configured one, else `done` when
+    /// `statuses` is unset (the built-in board ends in `done`).
+    pub fn effective_done_status(&self) -> Option<String> {
+        self.done_status
+            .clone()
+            .or_else(|| self.statuses.is_empty().then(|| "done".to_string()))
+    }
+
     pub fn load() -> Self {
         let Some(path) = Self::path() else {
             return Self::default();
@@ -329,6 +446,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "show_done" => c.show_done = parse_bool(v),
         "show_future" => c.show_future = parse_bool(v),
         "show_blocked" => c.show_blocked = parse_bool(v),
+        "relative_dates" => c.relative_dates = parse_bool(v),
         // Reject anything that isn't a valid hex token so we don't
         // carry forward a corrupt value that the server would later
         // refuse to compare against.
@@ -341,6 +459,7 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         "note_template" if !v.trim().is_empty() => c.note_template = Some(v.to_string()),
         "hide_unknown_keys" => c.hide_unknown_keys = parse_bool(v),
         "start_in_my_day" => c.start_in_my_day = parse_bool(v),
+        "vdir" if !v.trim().is_empty() => c.vdir = Some(v.to_string()),
         // Comma-separated key list; surrounding whitespace trimmed and
         // empty entries (trailing/double comma) dropped so a hand-
         // edited line is forgiving.
@@ -356,11 +475,21 @@ fn apply(c: &mut Config, k: &str, v: &str) {
         // not a single ASCII letter is dropped rather than failing the
         // whole file, matching this parser's forward-compatible habit.
         "priorities" => c.priorities = parse_priorities(v),
+        "statuses" => c.statuses = parse_statuses(v),
+        "default_status" => c.default_status = parse_status(v),
+        "done_status" => c.done_status = parse_status(v),
         "week_start" => c.week_start = v.parse().ok(),
         "recurrence_builder" => c.recurrence_builder = parse_bool(v),
         "search_parent_dirs" => c.search_parent_dirs = parse_bool(v),
         "mouse" => c.mouse = parse_bool(v),
         "color_mode" => c.color_mode = v.parse().ok(),
+        "date_format" => c.date_format = (!v.is_empty()).then(|| v.to_string()),
+        "search_mode" => c.search_mode = v.parse().ok(),
+        "filter_order" => c.filter_order = v.parse().ok(),
+        "filter_sections" => c.filter_sections = FilterSection::parse_list(v),
+        "status_markers" => c.status_markers = v.parse().ok(),
+        "track_updated" => c.track_updated = parse_bool(v),
+        "complete_parent_with_subtasks" => c.complete_parent_with_subtasks = parse_bool(v),
         "include_in_autocomplete" => {
             c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
         }
@@ -372,6 +501,9 @@ fn apply(c: &mut Config, k: &str, v: &str) {
 fn apply_entry(c: &mut Config, section: &str, name: &str, v: &str) {
     let name = name.trim();
     match section {
+        "hook" if name == "before_mutation" => {
+            c.hooks.before_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
+        }
         "hook" if name == "after_mutation" => {
             c.hooks.after_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
         }
@@ -412,6 +544,13 @@ fn serialize(c: &Config) -> String {
 /// doesn't know left alone. New keys are appended in a fixed order.
 fn write_into(c: &Config, doc: &mut DocumentMut) {
     let root = doc.as_table_mut();
+    let before_mutation = c.hooks.before_mutation.as_ref();
+    set_in(
+        root,
+        "hook",
+        "before_mutation",
+        before_mutation.map(|p| string(&p.to_string_lossy())),
+    );
     let after_mutation = c.hooks.after_mutation.as_ref();
     set_in(
         root,
@@ -432,6 +571,12 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         ("show_done", c.show_done),
         ("show_future", c.show_future),
         ("show_blocked", c.show_blocked),
+        ("relative_dates", c.relative_dates),
+        ("track_updated", c.track_updated),
+        (
+            "complete_parent_with_subtasks",
+            c.complete_parent_with_subtasks,
+        ),
     ] {
         set(root, key, v.map(Value::from));
     }
@@ -450,6 +595,7 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         "note_template",
         c.note_template.as_deref().map(string),
     );
+    set(root, "vdir", c.vdir.as_deref().map(string));
     let hidden = (!c.hidden_keys.is_empty()).then(|| string(&c.hidden_keys.join(", ")));
     set(root, "hide_keys", hidden);
     let priorities = (!c.priorities.is_empty()).then(|| {
@@ -457,6 +603,14 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         string(&joined.join(", "))
     });
     set(root, "priorities", priorities);
+    let statuses = (!c.statuses.is_empty()).then(|| string(&c.statuses.join(", ")));
+    set(root, "statuses", statuses);
+    set(
+        root,
+        "default_status",
+        c.default_status.as_deref().map(string),
+    );
+    set(root, "done_status", c.done_status.as_deref().map(string));
     set(
         root,
         "hide_unknown_keys",
@@ -483,6 +637,27 @@ fn write_into(c: &Config, doc: &mut DocumentMut) {
         root,
         "color_mode",
         c.color_mode.map(|v| string(&v.to_string())),
+    );
+    set(root, "date_format", c.date_format.as_deref().map(string));
+    set(
+        root,
+        "search_mode",
+        c.search_mode.map(|v| string(&v.to_string())),
+    );
+    set(
+        root,
+        "filter_order",
+        c.filter_order.map(|v| string(&v.to_string())),
+    );
+    let sections = (!c.filter_sections.is_empty()).then(|| {
+        let joined: Vec<String> = c.filter_sections.iter().map(ToString::to_string).collect();
+        string(&joined.join(", "))
+    });
+    set(root, "filter_sections", sections);
+    set(
+        root,
+        "status_markers",
+        c.status_markers.map(|v| string(v.as_str())),
     );
     let autocomplete = c.include_in_autocomplete.as_ref().map(|a| match a {
         ArchiveAutocomplete::All => Value::from(true),
@@ -594,6 +769,39 @@ fn quote(s: &str) -> String {
     out
 }
 
+/// A single slugged status value; blank means unset.
+fn parse_status(v: &str) -> Option<String> {
+    let s = crate::core::filter::status_slug(unquote_entry(v.trim()));
+    (!s.is_empty()).then_some(s)
+}
+
+/// Board columns: `a, b, c` or the TOML-array form `["a", "b"]`, each
+/// entry slugged (`in progress` → `in_progress`), blanks and repeats
+/// dropped.
+fn parse_statuses(v: &str) -> Vec<String> {
+    let v = v.trim();
+    let v = v
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(v);
+    let mut out: Vec<String> = Vec::new();
+    for entry in v.split(',') {
+        let s = crate::core::filter::status_slug(unquote_entry(entry.trim()));
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// `entry` without one pair of surrounding `"` or `'` quotes.
+fn unquote_entry(entry: &str) -> &str {
+    ['"', '\'']
+        .iter()
+        .find_map(|&q| entry.strip_prefix(q)?.strip_suffix(q))
+        .unwrap_or(entry)
+}
+
 /// Accepts `A, B, C` and the TOML-array form `["A", "B", "C"]`.
 fn parse_priorities(v: &str) -> Vec<char> {
     let v = v.trim();
@@ -604,10 +812,7 @@ fn parse_priorities(v: &str) -> Vec<char> {
     let mut out: Vec<char> = Vec::new();
     for entry in v.split(',') {
         let entry = entry.trim();
-        let entry = ['"', '\'']
-            .iter()
-            .find_map(|&q| entry.strip_prefix(q)?.strip_suffix(q))
-            .unwrap_or(entry);
+        let entry = unquote_entry(entry);
         let mut chars = entry.chars();
         let (Some(ch), None) = (chars.next(), chars.next()) else {
             continue;
@@ -673,6 +878,36 @@ mod tests {
     }
 
     #[test]
+    fn complete_parent_with_subtasks_parses_and_defaults_off() {
+        assert_eq!(
+            parse("complete_parent_with_subtasks = true\n").complete_parent_with_subtasks,
+            Some(true)
+        );
+        assert_eq!(parse("").complete_parent_with_subtasks, None);
+    }
+
+    #[test]
+    fn track_updated_key_parses_and_defaults_off() {
+        assert_eq!(parse("track_updated = true\n").track_updated, Some(true));
+        assert_eq!(parse("").track_updated, None);
+    }
+
+    #[test]
+    fn search_mode_parses_and_defaults_to_fuzzy() {
+        assert_eq!(
+            parse("search_mode = \"substring\"\n").search_mode,
+            Some(SearchMode::Substring)
+        );
+        assert_eq!(
+            parse("search_mode = fuzzy\n").search_mode,
+            Some(SearchMode::Fuzzy)
+        );
+        assert_eq!(parse("search_mode = regex\n").search_mode, None);
+        let prefs = crate::app::Prefs::from_config(Config::default());
+        assert_eq!(prefs.search_mode, SearchMode::Fuzzy);
+    }
+
+    #[test]
     fn color_mode_parses_and_rejects_unknown() {
         assert_eq!(
             parse("color_mode = 256\n").color_mode,
@@ -694,6 +929,7 @@ mod tests {
     fn round_trips() {
         let c = Config {
             hooks: HookConfig {
+                before_mutation: Some("/opt/tuxedo/hooks/guard".into()),
                 after_mutation: Some("/opt/tuxedo/hooks/mutation".into()),
             },
             theme: Some("Nord".into()),
@@ -708,6 +944,7 @@ mod tests {
             show_done: Some(true),
             show_future: Some(true),
             show_blocked: Some(true),
+            relative_dates: Some(true),
             share_token: Some("a".repeat(64)),
             share_port: Some(18080),
             filters: vec![
@@ -729,8 +966,24 @@ mod tests {
             search_parent_dirs: Some(true),
             link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
             mouse: Some(false),
+            search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            complete_parent_with_subtasks: Some(true),
+            track_updated: Some(true),
+            status_markers: Some(StatusMarkers::Bg),
+            filter_order: Some(FilterOrder::Alpha),
+            filter_sections: vec![
+                FilterSection::Saved,
+                FilterSection::Statuses,
+                FilterSection::Contexts,
+                FilterSection::Projects,
+            ],
+            date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Ansi256),
+            statuses: vec!["todo".into(), "in_dev".into(), "shipped".into()],
+            default_status: Some("todo".into()),
+            done_status: Some("shipped".into()),
+            vdir: Some("~/.local/share/tasks/personal".into()),
         };
 
         let s = serialize(&c);
@@ -752,6 +1005,32 @@ mod tests {
         let s = serialize(&Config::default());
         assert!(!s.contains("notes_subdir"));
         assert!(!s.contains("note_template"));
+    }
+
+    #[test]
+    fn date_format_parses_round_trips_and_defaults_to_unset() {
+        assert_eq!(parse("").date_format, None);
+        assert_eq!(parse("date_format = \"\"\n").date_format, None);
+        let c = parse("date_format = \"%d.%m.%Y\"\n");
+        assert_eq!(c.date_format.as_deref(), Some("%d.%m.%Y"));
+        assert_eq!(parse(&serialize(&c)), c);
+    }
+
+    #[test]
+    fn validate_date_format_accepts_dates_and_rejects_bad_patterns() {
+        assert!(validate_date_format("%d.%m.%Y").is_ok());
+        assert!(validate_date_format("%a %b %e").is_ok());
+        assert!(validate_date_format("%Q").is_err());
+        assert!(validate_date_format("%").is_err());
+        // Time fields can't be rendered from a bare date.
+        assert!(validate_date_format("%H:%M").is_err());
+    }
+
+    #[test]
+    fn display_date_formats_iso_and_passes_other_text_through() {
+        assert_eq!(display_date("2026-05-12", None), "2026-05-12");
+        assert_eq!(display_date("2026-05-12", Some("%d.%m.%Y")), "12.05.2026");
+        assert_eq!(display_date("tomorrow", Some("%d.%m.%Y")), "tomorrow");
     }
 
     #[test]
@@ -777,6 +1056,42 @@ mod tests {
             parse("include_in_autocomplete = misc").include_in_autocomplete,
             None
         );
+    }
+
+    #[test]
+    fn filter_order_parses_known_values_only() {
+        assert_eq!(parse("").filter_order, None);
+        assert_eq!(
+            parse("filter_order = alpha").filter_order,
+            Some(FilterOrder::Alpha)
+        );
+        assert_eq!(
+            parse("filter_order = \"count\"").filter_order,
+            Some(FilterOrder::Count)
+        );
+        assert_eq!(parse("filter_order = random").filter_order, None);
+    }
+
+    #[test]
+    fn filter_sections_normalize_order() {
+        use FilterSection::{Contexts, Projects, Saved, Statuses};
+        let sections = |v: &str| parse(&format!("filter_sections = {v}")).filter_sections;
+        assert_eq!(
+            sections("saved, projects, statuses, contexts"),
+            [Saved, Projects, Statuses, Contexts]
+        );
+        // Missing sections are appended in default order.
+        assert_eq!(sections("saved"), [Saved, Projects, Contexts, Statuses]);
+        assert_eq!(sections("contexts"), [Contexts, Projects, Statuses, Saved]);
+        assert_eq!(sections("statuses"), [Statuses, Projects, Contexts, Saved]);
+        // Unknown and duplicate names are ignored; whitespace is forgiven.
+        assert_eq!(
+            sections(" contexts ,bogus, contexts,,saved"),
+            [Contexts, Saved, Projects, Statuses]
+        );
+        // Nothing usable means unset.
+        assert!(sections("bogus, ").is_empty());
+        assert!(sections("").is_empty());
     }
 
     #[test]
@@ -1037,6 +1352,7 @@ mod tests {
 
         let written = Config {
             hooks: HookConfig {
+                before_mutation: Some("/tmp/tuxedo-guard".into()),
                 after_mutation: Some("/tmp/tuxedo-all-hook".into()),
             },
             theme: Some("Dawn".into()),
@@ -1051,6 +1367,7 @@ mod tests {
             show_done: Some(true),
             show_future: Some(false),
             show_blocked: Some(false),
+            relative_dates: Some(false),
             share_token: None,
             share_port: None,
             filters: vec![("errand".into(), "@errand".into())],
@@ -1066,8 +1383,19 @@ mod tests {
             search_parent_dirs: Some(true),
             link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
             mouse: Some(false),
+            search_mode: Some(SearchMode::Substring),
             priorities: vec!['A', 'C', 'E'],
+            complete_parent_with_subtasks: Some(false),
+            track_updated: Some(false),
+            status_markers: Some(StatusMarkers::Bg),
+            filter_order: Some(FilterOrder::Count),
+            filter_sections: Vec::new(),
+            date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Truecolor),
+            statuses: Vec::new(),
+            default_status: None,
+            done_status: None,
+            vdir: None,
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());
@@ -1145,9 +1473,36 @@ mod tests {
     }
 
     #[test]
+    fn statuses_are_slugged_deduped_and_blanks_dropped() {
+        let c = parse("statuses = backlog, in progress, , in  progress, done\n");
+        assert_eq!(c.statuses, ["backlog", "in_progress", "done"]);
+        let c = parse("default_status = in review\ndone_status = \n");
+        assert_eq!(c.default_status.as_deref(), Some("in_review"));
+        assert_eq!(c.done_status, None);
+    }
+
+    #[test]
+    fn statuses_read_as_toml_array_or_string_and_save_back() {
+        let c =
+            parse("statuses = [\"todo\", \"in review\", \"todo\"]\ndone_status = \"in review\"\n");
+        assert_eq!(c.statuses, ["todo", "in_review"]);
+        assert_eq!(c.done_status.as_deref(), Some("in_review"));
+        let c = parse("statuses = \"todo, shipped\"\ndefault_status = 'todo'\n");
+        assert_eq!(c.statuses, ["todo", "shipped"]);
+        assert_eq!(c.default_status.as_deref(), Some("todo"));
+        let reparsed = parse(&serialize(&c));
+        assert_eq!(reparsed.statuses, c.statuses);
+        assert_eq!(reparsed.default_status, c.default_status);
+    }
+
+    #[test]
     fn empty_hook_path_is_disabled() {
         assert_eq!(
             parse("hook.after_mutation = \"\"\n").hooks.after_mutation,
+            None
+        );
+        assert_eq!(
+            parse("hook.before_mutation = \"\"\n").hooks.before_mutation,
             None
         );
     }
@@ -1177,11 +1532,19 @@ recurrence_builder = true
 notes_dir = 'C:\notes'
 search_parent_dirs = true
 color_mode = 256
+date_format = '%d.%m.%Y'
+relative_dates = true
+search_mode = "substring"
+filter_order = "alpha"
+filter_sections = ["saved", "projects"]
+status_markers = "bg"
+track_updated = true
 link = { github = "https://github.com/o/r/issues/{}" }
 future_option = { nested = [1, 2] }
 
 [hook]
 after_mutation = "/bin/hook"
+before_mutation = "/bin/guard"
 
 [filter]
 weekly = "report" # trailing comment
@@ -1204,6 +1567,21 @@ weekly = "report" # trailing comment
         assert_eq!(c.recurrence_builder, Some(true));
         assert_eq!(c.search_parent_dirs, Some(true));
         assert_eq!(c.color_mode, Some(ColorMode::Ansi256));
+        assert_eq!(c.date_format.as_deref(), Some("%d.%m.%Y"));
+        assert_eq!(c.relative_dates, Some(true));
+        assert_eq!(c.search_mode, Some(SearchMode::Substring));
+        assert_eq!(c.filter_order, Some(FilterOrder::Alpha));
+        assert_eq!(
+            c.filter_sections,
+            [
+                FilterSection::Saved,
+                FilterSection::Projects,
+                FilterSection::Contexts,
+                FilterSection::Statuses
+            ]
+        );
+        assert_eq!(c.status_markers, Some(StatusMarkers::Bg));
+        assert_eq!(c.track_updated, Some(true));
         assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
         assert_eq!(
             c.link_templates,
@@ -1213,6 +1591,7 @@ weekly = "report" # trailing comment
             )]
         );
         assert_eq!(c.hooks.after_mutation, Some(PathBuf::from("/bin/hook")));
+        assert_eq!(c.hooks.before_mutation, Some(PathBuf::from("/bin/guard")));
         assert_eq!(
             c.filters,
             vec![
@@ -1231,6 +1610,14 @@ weekly = "report" # trailing comment
             "filter.weekly = due:today +work",
             "link.github = https://github.com/o/r/issues/{}",
             "hook.after_mutation = /opt/tuxedo/hook",
+            "hook.before_mutation = /opt/tuxedo/guard",
+            "date_format = %d.%m.%Y",
+            "relative_dates = yes",
+            "search_mode = substring",
+            "filter_order = alpha",
+            "filter_sections = saved, projects",
+            "status_markers = fg",
+            "track_updated = on",
         ] {
             assert!(Document::parse(line).is_err(), "{line:?} is valid TOML");
         }
@@ -1263,6 +1650,39 @@ weekly = "report" # trailing comment
                 .after_mutation,
             Some(PathBuf::from("/opt/tuxedo/hook"))
         );
+        assert_eq!(
+            parse("hook.before_mutation = /opt/tuxedo/guard\n")
+                .hooks
+                .before_mutation,
+            Some(PathBuf::from("/opt/tuxedo/guard"))
+        );
+        assert_eq!(
+            parse("date_format = %d.%m.%Y\n").date_format.as_deref(),
+            Some("%d.%m.%Y")
+        );
+        assert_eq!(parse("relative_dates = yes\n").relative_dates, Some(true));
+        assert_eq!(
+            parse("search_mode = substring\n").search_mode,
+            Some(SearchMode::Substring)
+        );
+        assert_eq!(
+            parse("filter_order = alpha\n").filter_order,
+            Some(FilterOrder::Alpha)
+        );
+        assert_eq!(
+            parse("filter_sections = saved, contexts\n").filter_sections,
+            [
+                FilterSection::Saved,
+                FilterSection::Contexts,
+                FilterSection::Projects,
+                FilterSection::Statuses
+            ]
+        );
+        assert_eq!(
+            parse("status_markers = fg\n").status_markers,
+            Some(StatusMarkers::Fg)
+        );
+        assert_eq!(parse("track_updated = on\n").track_updated, Some(true));
         // One bare value sends the whole file through the legacy reader;
         // its valid lines still load.
         let c = parse("show_left = false\ntheme = Muted Slate\n");
@@ -1284,9 +1704,17 @@ filter.weekly = due:today +work
 filter.my list = say \"hi\"
 link.github = https://github.com/o/r/issues/{}
 hook.after_mutation = /opt/tuxedo/hook
+hook.before_mutation = /opt/tuxedo/guard
 share_port = 18080
 search_parent_dirs = true
 color_mode = 256
+date_format = %a %b %e
+relative_dates = on
+search_mode = substring
+filter_order = alpha
+filter_sections = contexts, saved
+status_markers = fg
+track_updated = yes
 ";
         fs::write(&path, legacy).expect("write legacy");
         let loaded = Config::load_from(&path);
@@ -1294,6 +1722,25 @@ color_mode = 256
         assert_eq!(loaded.filters.len(), 2);
         assert_eq!(loaded.search_parent_dirs, Some(true));
         assert_eq!(loaded.color_mode, Some(ColorMode::Ansi256));
+        assert_eq!(loaded.date_format.as_deref(), Some("%a %b %e"));
+        assert_eq!(loaded.relative_dates, Some(true));
+        assert_eq!(loaded.search_mode, Some(SearchMode::Substring));
+        assert_eq!(loaded.filter_order, Some(FilterOrder::Alpha));
+        assert_eq!(
+            loaded.filter_sections,
+            [
+                FilterSection::Contexts,
+                FilterSection::Saved,
+                FilterSection::Projects,
+                FilterSection::Statuses
+            ]
+        );
+        assert_eq!(loaded.status_markers, Some(StatusMarkers::Fg));
+        assert_eq!(loaded.track_updated, Some(true));
+        assert_eq!(
+            loaded.hooks.before_mutation,
+            Some(PathBuf::from("/opt/tuxedo/guard"))
+        );
 
         loaded.save_to(&path).expect("save");
         let body = fs::read_to_string(&path).expect("read back");
@@ -1304,6 +1751,20 @@ color_mode = 256
         );
         assert!(body.contains("search_parent_dirs = true\n"), "{body}");
         assert!(body.contains("color_mode = \"256\"\n"), "{body}");
+        assert!(body.contains("date_format = \"%a %b %e\"\n"), "{body}");
+        assert!(body.contains("relative_dates = true\n"), "{body}");
+        assert!(body.contains("search_mode = \"substring\"\n"), "{body}");
+        assert!(body.contains("filter_order = \"alpha\"\n"), "{body}");
+        assert!(
+            body.contains("filter_sections = \"contexts, saved, projects, statuses\"\n"),
+            "{body}"
+        );
+        assert!(body.contains("status_markers = \"fg\"\n"), "{body}");
+        assert!(body.contains("track_updated = true\n"), "{body}");
+        assert!(
+            body.contains("hook.before_mutation = \"/opt/tuxedo/guard\"\n"),
+            "{body}"
+        );
         assert_eq!(Config::load_from(&path), loaded);
 
         // Saving the migrated file again is a no-op.
@@ -1368,11 +1829,12 @@ nested = { a = 1 }
         let path = temp_config("remove");
         fs::write(
             &path,
-            "hook.after_mutation = \"/bin/h\"\nhook.later = 1\nlink.gh = \"https://h/{}\"\nmouse = false\ncolor_mode = \"256\"\nsearch_parent_dirs = true\n",
+            "hook.after_mutation = \"/bin/h\"\nhook.before_mutation = \"/bin/g\"\nhook.later = 1\nlink.gh = \"https://h/{}\"\nmouse = false\ncolor_mode = \"256\"\nsearch_parent_dirs = true\n",
         )
         .expect("write");
         let mut c = Config::load_from(&path);
         c.hooks.after_mutation = None;
+        c.hooks.before_mutation = None;
         c.link_templates.clear();
         c.mouse = None;
         c.color_mode = None;
@@ -1382,6 +1844,34 @@ nested = { a = 1 }
         assert_eq!(
             fs::read_to_string(&path).expect("read back"),
             "hook.later = 1\n"
+        );
+        let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn before_mutation_hook_writes_into_a_hook_table() {
+        let path = temp_config("hook-table");
+        fs::write(
+            &path,
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\n",
+        )
+        .expect("write");
+        let mut c = Config::load_from(&path);
+        assert_eq!(c.hooks.after_mutation, Some(PathBuf::from("/bin/a")));
+        c.hooks.before_mutation = Some("/bin/g".into());
+        c.save_to(&path).expect("save");
+        // The new key joins the existing `[hook]` table.
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\nbefore_mutation = \"/bin/g\"\n"
+        );
+        assert_eq!(Config::load_from(&path), c);
+
+        c.hooks.before_mutation = None;
+        c.save_to(&path).expect("save again");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "theme = \"Nord\"\n\n[hook]\nafter_mutation = \"/bin/a\"\n"
         );
         let _ = fs::remove_dir_all(path.parent().expect("temp dir"));
     }
