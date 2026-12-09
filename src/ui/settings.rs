@@ -46,10 +46,32 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "(unavailable)".into());
 
+    let note_template = match &app.note_settings().template_path {
+        Some(p) => format!("{}  (config: note_template)", p.display()),
+        None => "(built-in)  (config: note_template)".to_string(),
+    };
+
     let items: &[(&str, Option<String>)] = &[
         ("FILES", None),
         ("  todo file", Some(app.file_path.display().to_string())),
         ("  config file", Some(config_path)),
+        ("", Some("".into())),
+        ("NOTES", None),
+        (
+            "  notes dir",
+            Some(format!(
+                "{}  (config: notes_dir)",
+                app.note_settings().dir.display()
+            )),
+        ),
+        (
+            "  generated notes in",
+            Some(format!(
+                "{}  (config: notes_subdir)",
+                app.note_settings().subdir
+            )),
+        ),
+        ("  note template", Some(note_template)),
         ("", Some("".into())),
         ("DISPLAY", None),
         ("  theme", Some(format!("{} ▾  (T to cycle)", theme.name))),

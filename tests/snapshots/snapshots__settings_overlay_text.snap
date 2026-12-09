@@ -8,6 +8,11 @@ expression: buffer_to_text(&buf)
    todo file                   /tmp/tuxedo-snapshot.txt                                             
    config file                 /tmp/tuxedo-snapshot.toml                                            
                                                                                                     
+ NOTES                                                                                              
+   notes dir                   /tmp/tuxedo-snapshot-notes  (config: notes_dir)                      
+   generated notes in          projects/tuxedo-tasks  (config: notes_subdir)                        
+   note template               (built-in)  (config: note_template)                                  
+                                                                                                    
  DISPLAY                                                                                            
    theme                       Muted Slate ▾  (T to cycle)                                          
    density                     compact ▾  (D to cycle)                                              
@@ -25,11 +30,6 @@ expression: buffer_to_text(&buf)
                                                                                                     
  KEYBINDINGS                                                                                        
                                press ? for the full list                                            
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

@@ -360,7 +360,7 @@ impl App {
         let Some(task) = self.cur_task().cloned() else {
             return;
         };
-        let target = note::target_for_task(&task, self.notes_dir());
+        let target = note::target_for_task(&task, &self.note_settings);
 
         if !target.existed_in_task {
             if !create {
@@ -371,29 +371,36 @@ impl App {
                 self.flash("archived task has no note");
                 return;
             }
-            let Some(abs) = self.cur_task_index_in_tasks() else {
+            if self.cur_task_index_in_tasks().is_none() {
                 return;
-            };
-            match self.store.append_at(abs, &format!("note:{}", target.rel)) {
-                EditOutcome::Saved { abs } => self.after_mutation(abs),
-                EditOutcome::Aborted(r) => {
-                    self.handle_reconcile_abort(r);
-                    return;
-                }
-                EditOutcome::Error(e) => {
-                    self.flash(format!("note link failed: {e}"));
-                    return;
-                }
-                EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => return,
             }
         }
 
         if target.path.exists() {
+            // Opening an existing file never re-renders it. A generated
+            // path that already exists (e.g. left behind by a failed
+            // link append) still gets its `note:` token linked first.
+            if !target.existed_in_task && !self.append_note_token(&target.rel) {
+                return;
+            }
             self.queue_editor_path(target.path);
             return;
         }
         if !create {
             self.flash("note missing; press O to create");
+            return;
+        }
+
+        // Render before mutating the task: a broken custom template
+        // aborts with the task line untouched (no dangling `note:`).
+        let rendered = match note::render_note(&task, &self.note_settings, &target, self.today()) {
+            Ok(rendered) => rendered,
+            Err(e) => {
+                self.flash(format!("note template failed: {e}"));
+                return;
+            }
+        };
+        if !target.existed_in_task && !self.append_note_token(&target.rel) {
             return;
         }
         if let Some(parent) = target.path.parent()
@@ -402,11 +409,34 @@ impl App {
             self.flash(format!("note mkdir failed: {e}"));
             return;
         }
-        if let Err(e) = std::fs::write(&target.path, note::note_template(&task)) {
+        if let Err(e) = std::fs::write(&target.path, rendered) {
             self.flash(format!("note create failed: {e}"));
             return;
         }
         self.queue_editor_path(target.path);
+    }
+
+    /// Append `note:<rel>` to the current task. Returns false when the
+    /// caller should stop (flash already shown / reconcile handled).
+    fn append_note_token(&mut self, rel: &str) -> bool {
+        let Some(abs) = self.cur_task_index_in_tasks() else {
+            return false;
+        };
+        match self.store.append_at(abs, &format!("note:{rel}")) {
+            EditOutcome::Saved { abs } => {
+                self.after_mutation(abs);
+                true
+            }
+            EditOutcome::Aborted(r) => {
+                self.handle_reconcile_abort(r);
+                false
+            }
+            EditOutcome::Error(e) => {
+                self.flash(format!("note link failed: {e}"));
+                false
+            }
+            EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => false,
+        }
     }
 
     pub fn undo(&mut self) {
@@ -615,6 +645,128 @@ mod tests {
 
         assert_eq!(app.tasks()[0].raw, raw.trim());
         assert_eq!(app.take_pending_editor_path(), Some(note));
+    }
+
+    #[test]
+    fn create_note_uses_custom_template_and_subdir() {
+        let dir = test_path().with_extension("notes");
+        let tpl = test_path().with_extension("md");
+        std::fs::write(
+            &tpl,
+            "# {{title}}\n\n{{metadata_lines}}\nCreated {{today}} via {{slug}}\n",
+        )
+        .expect("write template");
+        let cfg = Config {
+            notes_dir: Some(dir.to_string_lossy().into_owned()),
+            notes_subdir: Some("archive/tuxedo".into()),
+            note_template: Some(tpl.to_string_lossy().into_owned()),
+            ..Config::default()
+        };
+        let mut app = build_app_with_config("Write PR summary +work @desk\n", cfg);
+
+        app.create_or_open_note_for_current();
+
+        let raw = &app.tasks()[0].raw;
+        assert!(
+            raw.contains("note:archive/tuxedo/write-pr-summary.md"),
+            "task should get custom-subdir note token: {raw}"
+        );
+        let expected = dir.join("archive/tuxedo/write-pr-summary.md");
+        assert_eq!(app.take_pending_editor_path(), Some(expected.clone()));
+        let body = std::fs::read_to_string(expected).expect("created note exists");
+        assert!(body.starts_with("# Write PR summary\n"));
+        assert!(body.contains("- Projects: +work\n"));
+        assert!(
+            body.contains("Created 2026-05-06 via write-pr-summary\n"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn bad_template_aborts_without_mutating_task_or_creating_file() {
+        let dir = test_path().with_extension("notes");
+        let tpl = test_path().with_extension("md");
+        std::fs::write(&tpl, "# {{bogus}}\n").expect("write template");
+        let cfg = Config {
+            notes_dir: Some(dir.to_string_lossy().into_owned()),
+            note_template: Some(tpl.to_string_lossy().into_owned()),
+            ..Config::default()
+        };
+        let mut app = build_app_with_config("Write PR summary +work\n", cfg);
+
+        app.create_or_open_note_for_current();
+
+        assert_eq!(app.tasks()[0].raw, "Write PR summary +work");
+        let flash = app.flash_active().expect("flash shown");
+        assert!(
+            flash.starts_with("note template failed: unknown placeholder {{bogus}}"),
+            "{flash}"
+        );
+        assert!(app.take_pending_editor_path().is_none());
+        assert!(
+            !dir.join("projects/tuxedo-tasks/write-pr-summary.md")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn existing_note_is_never_overwritten_by_custom_template() {
+        let dir = test_path().with_extension("notes");
+        let note = dir.join("projects/example.md");
+        std::fs::create_dir_all(note.parent().expect("note parent")).expect("create note parent");
+        std::fs::write(&note, "# Existing\n").expect("write existing note");
+        let tpl = test_path().with_extension("md");
+        std::fs::write(&tpl, "# {{title}} REPLACED\n").expect("write template");
+        let cfg = Config {
+            notes_dir: Some(dir.to_string_lossy().into_owned()),
+            note_template: Some(tpl.to_string_lossy().into_owned()),
+            ..Config::default()
+        };
+        let raw = "Write PR summary +work note:projects/example.md\n";
+        let mut app = build_app_with_config(raw, cfg);
+
+        app.create_or_open_note_for_current();
+
+        assert_eq!(app.tasks()[0].raw, raw.trim());
+        assert_eq!(app.take_pending_editor_path(), Some(note.clone()));
+        assert_eq!(
+            std::fs::read_to_string(note).expect("note still readable"),
+            "# Existing\n"
+        );
+    }
+
+    #[test]
+    fn reload_config_updates_note_settings_without_restart() {
+        let dir1 = test_path().with_extension("notes");
+        let dir2 = test_path().with_extension("notes");
+        let tpl = test_path().with_extension("md");
+        std::fs::write(&tpl, "# {{title}} from reloaded template\n").expect("write template");
+        let cfg = Config {
+            notes_dir: Some(dir1.to_string_lossy().into_owned()),
+            ..Config::default()
+        };
+        let mut app = build_app_with_config("Write PR summary +work\n", cfg);
+        assert_eq!(app.notes_dir(), &dir1);
+
+        app.reload_config(Config {
+            notes_dir: Some(dir2.to_string_lossy().into_owned()),
+            notes_subdir: Some("reloaded".into()),
+            note_template: Some(tpl.to_string_lossy().into_owned()),
+            ..Config::default()
+        });
+        assert_eq!(app.notes_dir(), &dir2);
+
+        app.create_or_open_note_for_current();
+
+        let expected = dir2.join("reloaded/write-pr-summary.md");
+        assert_eq!(app.take_pending_editor_path(), Some(expected.clone()));
+        let body = std::fs::read_to_string(expected).expect("created note exists");
+        assert_eq!(body, "# Write PR summary from reloaded template\n");
+        assert!(
+            !dir1
+                .join("projects/tuxedo-tasks/write-pr-summary.md")
+                .exists()
+        );
     }
 
     #[test]
