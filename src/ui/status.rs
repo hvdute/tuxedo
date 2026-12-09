@@ -138,7 +138,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             &hint_text
         }
         Mode::Help => "? close help",
-        Mode::Settings => "Esc back",
+        Mode::Settings => "j/k scroll · Esc back",
         Mode::PromptProject => "type +project name · Enter toggle · Esc cancel",
         Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
         Mode::PromptFailReason => "optional reason · Enter fail · Esc cancel",

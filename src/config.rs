@@ -977,6 +977,7 @@ mod tests {
                 FilterSection::Statuses,
                 FilterSection::Contexts,
                 FilterSection::Projects,
+                FilterSection::MyDay,
             ],
             date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Ansi256),
@@ -1074,20 +1075,29 @@ mod tests {
 
     #[test]
     fn filter_sections_normalize_order() {
-        use FilterSection::{Contexts, Projects, Saved, Statuses};
+        use FilterSection::{Contexts, MyDay, Projects, Saved, Statuses};
         let sections = |v: &str| parse(&format!("filter_sections = {v}")).filter_sections;
         assert_eq!(
             sections("saved, projects, statuses, contexts"),
-            [Saved, Projects, Statuses, Contexts]
+            [Saved, Projects, Statuses, Contexts, MyDay]
         );
         // Missing sections are appended in default order.
-        assert_eq!(sections("saved"), [Saved, Projects, Contexts, Statuses]);
-        assert_eq!(sections("contexts"), [Contexts, Projects, Statuses, Saved]);
-        assert_eq!(sections("statuses"), [Statuses, Projects, Contexts, Saved]);
+        assert_eq!(
+            sections("saved"),
+            [Saved, Projects, Contexts, MyDay, Statuses]
+        );
+        assert_eq!(
+            sections("contexts"),
+            [Contexts, Projects, MyDay, Statuses, Saved]
+        );
+        assert_eq!(
+            sections("statuses"),
+            [Statuses, Projects, Contexts, MyDay, Saved]
+        );
         // Unknown and duplicate names are ignored; whitespace is forgiven.
         assert_eq!(
             sections(" contexts ,bogus, contexts,,saved"),
-            [Contexts, Saved, Projects, Statuses]
+            [Contexts, Saved, Projects, MyDay, Statuses]
         );
         // Nothing usable means unset.
         assert!(sections("bogus, ").is_empty());
@@ -1577,6 +1587,7 @@ weekly = "report" # trailing comment
                 FilterSection::Saved,
                 FilterSection::Projects,
                 FilterSection::Contexts,
+                FilterSection::MyDay,
                 FilterSection::Statuses
             ]
         );
@@ -1675,6 +1686,7 @@ weekly = "report" # trailing comment
                 FilterSection::Saved,
                 FilterSection::Contexts,
                 FilterSection::Projects,
+                FilterSection::MyDay,
                 FilterSection::Statuses
             ]
         );
@@ -1732,6 +1744,7 @@ track_updated = yes
                 FilterSection::Contexts,
                 FilterSection::Saved,
                 FilterSection::Projects,
+                FilterSection::MyDay,
                 FilterSection::Statuses
             ]
         );
@@ -1756,7 +1769,7 @@ track_updated = yes
         assert!(body.contains("search_mode = \"substring\"\n"), "{body}");
         assert!(body.contains("filter_order = \"alpha\"\n"), "{body}");
         assert!(
-            body.contains("filter_sections = \"contexts, saved, projects, statuses\"\n"),
+            body.contains("filter_sections = \"contexts, saved, projects, myday, statuses\"\n"),
             "{body}"
         );
         assert!(body.contains("status_markers = \"fg\"\n"), "{body}");

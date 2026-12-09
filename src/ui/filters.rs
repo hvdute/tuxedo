@@ -29,14 +29,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         },
         &mut contexts,
     );
-    if !archive {
-        let my_day_count = app
-            .tasks()
-            .iter()
-            .filter(|t| !t.done && t.myday.as_deref() == Some(app.today()))
-            .count();
-        ensure_today_row(&mut contexts, app.filter().my_day, my_day_count);
-    }
 
     let mut lines: Vec<Line> = Vec::new();
     let mut row_index: Vec<(usize, FilterTarget)> = Vec::new();
@@ -84,6 +76,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     lines.push(hint_row(theme, "@context", theme.context.color));
                 } else {
                     for (name, count) in &contexts {
+                        // With My Day on, the MY DAY section below shows
+                        // the `@today` row; don't duplicate it here.
+                        if name == "today" && app.filter().my_day {
+                            continue;
+                        }
                         let active = context_is_active(app.filter(), name);
                         row_index.push((lines.len(), FilterTarget::Context(name.clone())));
                         lines.push(filter_row(
@@ -96,6 +93,33 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                         ));
                     }
                 }
+            }
+            FilterSection::MyDay => {
+                // Fork (D9): today's list as its own section. Hidden in
+                // the archive (My Day membership does not narrow it) and
+                // when nothing is on today's list and the view is off.
+                if app.view() == View::Archive {
+                    continue;
+                }
+                let my_day_count = app
+                    .tasks()
+                    .iter()
+                    .filter(|t| !t.done && t.myday.as_deref() == Some(app.today()))
+                    .count();
+                if !app.filter().my_day && my_day_count == 0 {
+                    continue;
+                }
+                lines.push(line_pad(theme, vec![Span::raw(" ")]));
+                lines.push(heading(theme, " MY DAY", theme.accent));
+                row_index.push((lines.len(), FilterTarget::Context("today".to_string())));
+                lines.push(filter_row(
+                    theme,
+                    "@",
+                    "today",
+                    my_day_count,
+                    app.filter().my_day,
+                    theme.context.color,
+                ));
             }
             FilterSection::Statuses => {
                 // Board order, literal tags only — the same values `fm`
@@ -165,14 +189,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 /// `@today`, so the sidebar shows it selected instead of a separate banner.
 fn context_is_active(filter: &Filter, name: &str) -> bool {
     filter.contexts.iter().any(|c| c == name) || (filter.my_day && name == "today")
-}
-
-/// Add a `@today` row (with `count` tasks) when My Day is active but no task
-/// currently carries the context.
-fn ensure_today_row(contexts: &mut Vec<(String, usize)>, my_day: bool, count: usize) {
-    if my_day && !contexts.iter().any(|(name, _)| name == "today") {
-        contexts.push(("today".to_string(), count));
-    }
 }
 
 fn filter_row<'a>(
@@ -250,23 +266,5 @@ mod tests {
         assert!(context_is_active(&filter(Some("home"), true), "home"));
         assert!(context_is_active(&filter(Some("home"), true), "today"));
         assert!(!context_is_active(&filter(Some("home"), true), "work"));
-    }
-
-    #[test]
-    fn today_row_is_injected_only_when_missing_and_my_day_is_on() {
-        let mut contexts = vec![("home".to_string(), 3)];
-        ensure_today_row(&mut contexts, false, 2);
-        assert_eq!(contexts, vec![("home".to_string(), 3)]);
-
-        ensure_today_row(&mut contexts, true, 2);
-        assert_eq!(
-            contexts,
-            vec![("home".to_string(), 3), ("today".to_string(), 2)]
-        );
-
-        // Already present: no duplicate row, count untouched.
-        ensure_today_row(&mut contexts, true, 99);
-        assert_eq!(contexts.len(), 2);
-        assert_eq!(contexts[1].1, 2);
     }
 }

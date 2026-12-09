@@ -1150,6 +1150,29 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    // Scroll first (mirrors the help overlay): the settings list is
+    // taller than a short terminal, and its last sections (BEHAVIOR,
+    // KEYBINDINGS) were clipped with no way to reach them.
+    {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let row = app.settings_scroll();
+        let row = match key.code {
+            KeyCode::Char('j') | KeyCode::Down => row.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => row.saturating_sub(1),
+            KeyCode::Char('d') if ctrl => row.saturating_add(HELP_PAGE),
+            KeyCode::Char('u') if ctrl => row.saturating_sub(HELP_PAGE),
+            KeyCode::PageDown => row.saturating_add(HELP_PAGE),
+            KeyCode::PageUp => row.saturating_sub(HELP_PAGE),
+            KeyCode::Char('g') | KeyCode::Home => 0,
+            KeyCode::Char('G') | KeyCode::End => u16::MAX,
+            _ => row,
+        };
+        if row != app.settings_scroll() {
+            app.set_settings_scroll(row);
+            return;
+        }
+    }
+
     match key.code {
         KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,
         KeyCode::Char('T') => apply_action(app, Action::CycleTheme),
@@ -1448,6 +1471,11 @@ fn apply_action(app: &mut App, action: Action) {
                 | Action::StatusNext
                 | Action::StatusPrev
                 | Action::BeginPromptStatus
+                | Action::EditTaskInEditor
+                | Action::CompleteFailed
+                | Action::ToggleMyDay
+                | Action::ToggleMyDayFilter
+                | Action::CreateOrOpenNote
         )
     {
         app.flash("not in calendar · Enter lists the day");
@@ -1574,7 +1602,10 @@ fn apply_action(app: &mut App, action: Action) {
             app.set_help_scroll(0);
             app.mode = Mode::Help;
         }
-        Action::OpenSettings => app.mode = Mode::Settings,
+        Action::OpenSettings => {
+            app.set_settings_scroll(0);
+            app.mode = Mode::Settings;
+        }
         Action::OpenCommandPalette => {
             // Snapshot the current mode (Normal or Visual) so cancel/run
             // can restore it — otherwise opening the palette from Visual

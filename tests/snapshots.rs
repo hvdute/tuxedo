@@ -556,6 +556,23 @@ fn help_overlay_scrolls_on_a_short_terminal() {
     assert!(end.contains("15–30 of 30"), "{end}");
 }
 
+/// The settings list is taller than a short terminal (the fork's NOTES /
+/// VERSION sections plus upstream's DISPLAY rows): it scrolls like the
+/// help overlay instead of clipping the last sections with no way back.
+#[test]
+fn settings_overlay_scrolls_on_a_short_terminal() {
+    let mut app = make_app();
+    app.mode = Mode::Settings;
+    let top = render_text(&app, COLS, 20);
+    assert!(top.contains("FILES"), "{top}");
+    assert!(!top.contains("KEYBINDINGS"), "{top}");
+
+    app.set_settings_scroll(u16::MAX);
+    let end = render_text(&app, COLS, 20);
+    assert!(end.contains("KEYBINDINGS"), "{end}");
+    assert!(end.contains("press ? for the full list"), "{end}");
+}
+
 #[test]
 fn fail_reason_prompt() {
     let mut app = make_app();

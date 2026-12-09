@@ -179,6 +179,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
-    let para = Paragraph::new(lines).style(Style::default().bg(theme.bg.color).ink(theme.fg));
+    // The settings list can exceed a short terminal; scroll it like the
+    // help overlay (clamped here, so key handlers may overshoot).
+    let total = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let visible = body_area.height;
+    let top = app.settings_scroll().min(total.saturating_sub(visible));
+    app.set_settings_scroll(top);
+    let para = Paragraph::new(lines)
+        .style(Style::default().bg(theme.bg.color).ink(theme.fg))
+        .scroll((top, 0));
     frame.render_widget(para, body_area);
 }

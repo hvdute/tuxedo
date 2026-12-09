@@ -227,6 +227,9 @@ pub struct App {
     /// First visible row of the help overlay; see [`App::help_scroll`].
     /// A `Cell` because the renderer clamps it to the content height.
     help_scroll: Cell<u16>,
+    /// First visible row of the settings overlay; see
+    /// [`App::settings_scroll`]. Same clamp-by-renderer contract.
+    settings_scroll: Cell<u16>,
     /// Width of the add/edit dialog's wrapped input at the last render, so
     /// `↑`/`↓` move between the rows on screen. 0 before the first render.
     pub dialog_input_w: Cell<u16>,
@@ -353,6 +356,7 @@ impl App {
             detail_rect: Cell::new(Rect::default()),
             detail_token_index: RefCell::new(Vec::new()),
             help_scroll: Cell::new(0),
+            settings_scroll: Cell::new(0),
             dialog_input_w: Cell::new(0),
             share: None,
             note_settings,
@@ -665,6 +669,17 @@ impl App {
 
     pub fn set_help_scroll(&self, row: u16) {
         self.help_scroll.set(row);
+    }
+
+    /// First visible row of the settings overlay. The renderer clamps it
+    /// to the content, so key handlers may overshoot (e.g. `G` sets
+    /// `u16::MAX`).
+    pub fn settings_scroll(&self) -> u16 {
+        self.settings_scroll.get()
+    }
+
+    pub fn set_settings_scroll(&self, row: u16) {
+        self.settings_scroll.set(row);
     }
 
     pub fn queue_link(&mut self, url: String) {
