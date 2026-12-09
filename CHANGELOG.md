@@ -4,6 +4,111 @@ Notable changes to tuxedo, newest first. Versions follow the release tags
 (`vYYYY.M.PATCH`); GitHub releases additionally auto-generate their notes from
 the commits in each tag.
 
+## [Unreleased] — 2026-12-09
+
+Upstream integration build (not published): merges `webstonehq/tuxedo`
+through PR #239 (2026-12-09) into the fork. Upstream features below are new
+to the fork; fork features from the entry below are carried over onto the
+new upstream systems, with behaviour changes called out under Changed.
+
+### Added (upstream)
+
+- **Calendar view** (`C`): month grid of tasks by `due:` date with day
+  navigation (`h`/`j`/`k`/`l`, `<`/`>`, `t` for today); `Enter` lists the
+  selected day. The grid follows project/context/`fd` filters and the
+  show-done/future/blocked toggles (not `/`-search), and My Day filtering
+  carries into it.
+- **Grouping and folds** (`fg` picker, `za` fold): group by priority, due
+  date or `status:` independent of sort (`group_by` config), with
+  collapsible groups. Subtask trees fold the same way.
+- **Subtasks and dependencies**: `id:`/`p:` tags, `N` new subtask,
+  blocked-task hiding (`B`, `show_blocked`), and optional
+  `complete_parent_with_subtasks`.
+- **Status board columns**: `status:` values with configurable board order
+  (`statuses`, `default_status`, `done_status`), `fm` picker, `>`/`<` to
+  cycle status, status markers, and `Sort::Status`.
+- **Links**: `link.<key>` URL templates opened with `Ctrl-O`, plus the `#`
+  GitHub-issue prompt (`github:123`). The system opener is used, not `gh`.
+- **Due times, relative dates, date formats**: `due:YYYY-MM-DDTHH:MM`,
+  `R` toggles relative rendering (`relative_dates`), and `date_format`
+  controls display.
+- **Redo and repeat**: `Ctrl-r` redoes, and `.` repeats the last change
+  (tag edits, priority, complete, delete, reschedule) on the current task
+  or a visual selection.
+- **Richer filtering**: multi-value `fp`/`fc`/`fm` pickers (`space` pins
+  more values, match-any), `fd` due-date filter, `search_mode`
+  (fuzzy/substring), and a configurable sidebar order
+  (`filter_order`, `filter_sections`).
+- **Automation**: `hook.before_mutation` (veto) and `hook.after_mutation`
+  plugin hooks, todo.txt-cli add-ons (`listaddons`, `tuxedo ACTION`),
+  two-way CalDAV sync (`tuxedo sync-vdir`), and a background phone-capture
+  server daemon (`tuxedo serve start|stop|status`).
+- **Editor integrations**: `tuxedo edit N` on the CLI and whole-file
+  editing from the palette, both via `$VISUAL`/`$EDITOR`.
+- **Priority presets** (`priorities` ring for `p`), **count prefixes**
+  (`12j`, `5G`), task-count toggle, chord hints in the status bar, mouse
+  support, and a help overlay generated from the effective keybindings
+  (scrollable on short terminals).
+- **Real TOML config** for config/keybinds/themes, with
+  `docs/config.example.toml` documenting every key.
+
+### Added (fork, carried over)
+
+- **`E` edits the current task in place**: opens `todo.txt` at the task's
+  line in `$VISUAL`/`$EDITOR` (line jump for vim-family editors; editor
+  strings like `code --wait` are split). Upstream's one-line temp-file
+  editor stays available as `launch_editor` from the palette or a rebind.
+- **Settings overlay scrolls** (`j`/`k`, paging, `g`/`G`) like the help
+  overlay, so the fork's NOTES/VERSION sections plus upstream's DISPLAY
+  rows no longer clip BEHAVIOR/KEYBINDINGS unreachable on short terminals.
+- **`@today` as its own sidebar section** (`filter_sections` name `myday`),
+  shown while My Day is on or tasks are stamped for today, instead of an
+  injected context row. The archive still ignores My Day membership.
+- Carried over from the previous entry: My Day (`m`/`M`, auto-stamp new
+  tasks, `start_in_my_day`), mark-failed (`X`), configurable note
+  templates (`notes_subdir`/`note_template`, now on the TOML parser),
+  `hide_unknown_keys` with detail-pane METADATA, `created` sort, and
+  local-build version suffixes (`--version` shows the commit).
+
+### Changed
+
+- **Archive filtering is per-view now** (upstream design replaces the
+  fork's shared filter): the archive keeps its own filter, swapped on
+  view switch; saved filters are list-only there. The fork's
+  `{visible}/{total} archived` status and “no archived tasks match”
+  empty state are kept.
+- **Visual bulk tags toggle** (upstream): `c`/`+` remove the tag when
+  every selected task already has it, otherwise add it to the missing
+  ones, and stay in Visual mode. This replaces the fork's add-only bulk
+  add. `p`/`r`/`#` are bulk too, all one undo step.
+- **Notes keep the fork's two keys**: `o` opens an existing note only
+  (flashing “no note; press O to create”), `O` creates (rendering the
+  template) and opens. Upstream's single create-or-open `o` was not
+  adopted.
+- **`m` is plain-My-Day, `fm` is the status picker**: upstream's plain-`m`
+  status prompt moved to the palette/rebinds so the fork's My Day key
+  keeps working.
+- **Sort cycle** is now priority → due → created → status → file.
+- **Config saves preserve the file**: existing TOML keeps its comments,
+  order and unknown keys; legacy files migrate to TOML on save. String
+  values are quoted; the legacy reader still loads pre-TOML files.
+- Mark-failed now runs the `before_mutation` hook and `updated:` stamping
+  like other completions, and new tasks are stamped for My Day *before*
+  the create hook sees the line.
+
+### Fixed
+
+- Upstream: undo after archive keeps `done.txt` in sync; priority is kept
+  as `pri:` across completion and refused on done tasks; unprioritized
+  tasks sort after `(Z)`; recurring thresholds advance on respawn;
+  calendar `w`/`W` week stepping; inbox lock file cleanup; clean exit
+  with no TTY; CJK wrapping in the detail pane; flaky Linux CI lock/hook
+  tests.
+- Fork: copying a task body no longer eats URLs (`https://…` is body
+  text, not a `https:` tag); saving a config through a dangling symlink
+  creates the target's parent directory; the mark-failed prompt's status
+  hint no longer falls through to the normal-mode hint.
+
 ## [2026.8.1-dev] — 2026-11-16
 
 Local development build (not published). Everything below is in `main`.
