@@ -253,6 +253,7 @@ fn run_builtin(argv: &[String]) -> Result<Option<i32>> {
     if is_mutating_command(&cmd) {
         store.set_hooks(cfg.hooks);
         store.set_track_updated(cfg.track_updated.unwrap_or(false));
+        store.set_default_status(cfg.default_status.clone());
         config_vdir = cfg.vdir;
     }
 

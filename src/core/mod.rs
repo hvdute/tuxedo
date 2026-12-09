@@ -55,6 +55,10 @@ pub struct Store {
     /// Opt-in `track_updated`: rewriting an existing line stamps it with
     /// `updated:<today>`. See [`Store::mark_rewritten`].
     track_updated: bool,
+    /// Fork: `default_status` stamped onto brand-new tasks that carry no
+    /// `status:` tag (see `seed_default_status`). `None` — the upstream
+    /// behaviour — stamps nothing; the column stays display-only.
+    default_status: Option<String>,
 }
 
 impl Store {
@@ -109,6 +113,7 @@ impl Store {
             pending_hook: None,
             complete_parent_with_subtasks: false,
             track_updated: false,
+            default_status: None,
         }
     }
 
@@ -156,6 +161,15 @@ impl Store {
 
     pub fn track_updated(&self) -> bool {
         self.track_updated
+    }
+
+    /// Set the `status:` value stamped onto brand-new untagged tasks.
+    pub fn set_default_status(&mut self, status: Option<String>) {
+        self.default_status = status;
+    }
+
+    pub fn default_status(&self) -> Option<&str> {
+        self.default_status.as_deref()
     }
 
     /// Run the configured hook once for everything committed since the last

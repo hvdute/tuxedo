@@ -293,6 +293,7 @@ impl App {
         store.set_hooks(cfg.hooks.clone());
         store.set_complete_parent_with_subtasks(cfg.complete_parent_with_subtasks.unwrap_or(false));
         store.set_track_updated(cfg.track_updated.unwrap_or(false));
+        store.set_default_status(cfg.default_status.clone());
         let saved_filters = cfg
             .filters
             .iter()
@@ -382,9 +383,11 @@ impl App {
         let hooks = self.store.hooks();
         let track_updated = self.store.track_updated();
         let complete_parents = self.store.complete_parent_with_subtasks();
+        let default_status = self.store.default_status().map(str::to_string);
         self.store = Store::new_with_done(file_path.clone(), done_path, body, today);
         self.store.set_hooks(hooks);
         self.store.set_track_updated(track_updated);
+        self.store.set_default_status(default_status);
         self.store
             .set_complete_parent_with_subtasks(complete_parents);
         self.file_path = file_path;
@@ -1011,6 +1014,8 @@ impl App {
         );
         self.store
             .set_track_updated(new_cfg.track_updated.unwrap_or(false));
+        self.store
+            .set_default_status(new_cfg.default_status.clone());
         self.prefs = Prefs::from_config(new_cfg.clone());
         self.saved_filters = new_cfg
             .filters

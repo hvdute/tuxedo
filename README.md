@@ -1415,7 +1415,7 @@ hide_keys = status
 | Key | Meaning |
 | --- | --- |
 | `statuses` | Column order. Defaults to `backlog, todo, in_progress, in_review, done`. Spaces become `_`, since a value is one token. |
-| `default_status` | Column untagged tasks show under. Display-only: nothing is written until you move the task. Unset puts them in a trailing `NO STATUS` group. |
+| `default_status` | Column untagged tasks show under. On the fork, brand-new tasks are also stamped with it on creation (recurring successors are not — they only display under it). Unset puts untagged tasks in a trailing `NO STATUS` group and stamps nothing. |
 | `done_status` | The column that means done. Defaults to `done` with the built-in `statuses`, unset when you set your own. |
 
 With `done_status` set, completion and status stay in sync: `x` completes a

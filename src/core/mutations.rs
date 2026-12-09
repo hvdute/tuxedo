@@ -369,6 +369,7 @@ impl Store {
         match parsed {
             Ok(mut task) => {
                 self.seed_my_day(&mut task);
+                self.seed_default_status(&mut task);
                 if let Err(e) = self.pre_commit(HookEvent::Create, [task.raw.as_str()]) {
                     return AddOutcome::Error(e);
                 }
@@ -405,6 +406,24 @@ impl Store {
                     .add_context("today")
                     .and_then(|_| task.set_kv("myday", &self.today));
             }
+        }
+    }
+
+    /// Stamp a brand-new task with the configured `default_status`
+    /// (fork). Upstream treats `default_status` as display-only — nothing
+    /// is written until the task moves — so this only runs when a caller
+    /// opted in via [`Store::set_default_status`]. A line that already
+    /// carries a `status:` tag keeps it.
+    fn seed_default_status(&self, task: &mut Task) {
+        if task.status.is_some() {
+            return;
+        }
+        let Some(default) = &self.default_status else {
+            return;
+        };
+        let raw = todo::set_kv(&task.raw, "status", Some(default));
+        if let Ok(parsed) = todo::parse_line(&raw) {
+            *task = parsed;
         }
     }
 
@@ -1635,6 +1654,28 @@ mod tests {
         assert_eq!(task.myday.as_deref(), Some("2026-05-06"));
         assert!(task.contexts.iter().any(|c| c == "today"));
         assert!(task.raw.ends_with("Buy milk @today myday:2026-05-06"));
+    }
+
+    #[test]
+    fn add_line_seeds_the_configured_default_status() {
+        let mut store = build_store("");
+        store.set_default_status(Some("todo".into()));
+        store.add_line("Buy milk");
+        let task = &store.tasks()[0];
+        assert_eq!(task.status.as_deref(), Some("todo"));
+        assert!(task.raw.ends_with("status:todo"), "{}", task.raw);
+
+        // An explicit status on the typed line wins over the default.
+        store.add_line("Ship it status:doing");
+        let task = &store.tasks()[1];
+        assert_eq!(task.status.as_deref(), Some("doing"));
+    }
+
+    #[test]
+    fn add_line_without_default_status_stamps_no_status() {
+        let mut store = build_store("");
+        store.add_line("Buy milk");
+        assert!(store.tasks()[0].status.is_none());
     }
 
     #[test]

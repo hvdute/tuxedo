@@ -113,6 +113,7 @@ statuses = ["backlog", "todo", "in_progress", "in_review", "done"]
 done_status = "done"
 
 # Column untagged tasks display under. Unset: a trailing NO STATUS group.
+# (On the fork, brand-new tasks are also stamped with this value.)
 # default_status = "backlog"
 
 # --- Editing ---------------------------------------------------------------

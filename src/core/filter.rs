@@ -85,7 +85,9 @@ pub fn due_bucket(task: &Task, today: &str, week_start: &WeekStart) -> ListDueBu
 pub struct Statuses {
     /// Configured column order.
     pub order: Vec<String>,
-    /// Column for tasks with no `status:` tag. Display-only.
+    /// Column for tasks with no `status:` tag. Display-only here; the
+    /// fork additionally stamps it onto brand-new tasks on creation
+    /// (see `Store::seed_default_status`).
     pub default: Option<String>,
 }
 
