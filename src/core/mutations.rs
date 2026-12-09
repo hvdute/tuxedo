@@ -178,31 +178,33 @@ impl Store {
         if let Err(e) = self.pre_commit(event, [raw_before.as_str()]) {
             return CompleteOutcome::Error(e);
         }
-        self.push_history();
-        self.tasks[abs] = task;
-        self.mark_rewritten(abs);
-        let spawned = if was_done {
-            None
-        } else {
-            self.spawn_successor(
-                abs,
-                &raw_before,
-                due_before.as_deref(),
-                due_time_before.as_deref(),
-                rec_spec,
-            )
-        };
-        if let Err(e) = self.persist_with_hook(event) {
-            return CompleteOutcome::Error(e);
-        }
-        match (was_done, spawned) {
-            (true, _) => CompleteOutcome::FailedMarked { abs },
-            (false, Some(next)) => CompleteOutcome::CompletedSpawned {
-                abs,
-                next,
-                parents: 0,
+        let committed = self.commit(event, |store| {
+            store.tasks[abs] = task;
+            store.mark_rewritten(abs);
+            let spawned = if was_done {
+                None
+            } else {
+                store.spawn_successor(
+                    abs,
+                    &raw_before,
+                    due_before.as_deref(),
+                    due_time_before.as_deref(),
+                    rec_spec,
+                )
+            };
+            Ok(spawned)
+        });
+        match committed {
+            Ok(spawned) => match (was_done, spawned) {
+                (true, _) => CompleteOutcome::FailedMarked { abs },
+                (false, Some(next)) => CompleteOutcome::CompletedSpawned {
+                    abs,
+                    next,
+                    parents: 0,
+                },
+                (false, None) => CompleteOutcome::Completed { abs, parents: 0 },
             },
-            (false, None) => CompleteOutcome::Completed { abs, parents: 0 },
+            Err(e) => CompleteOutcome::Error(e),
         }
     }
 
@@ -550,9 +552,13 @@ impl Store {
         if task.raw == before {
             return TagOutcome::Unchanged;
         }
-        self.push_history();
-        self.tasks[abs] = task;
-        match self.persist_with_hook(HookEvent::Update) {
+        if let Err(e) = self.pre_commit(HookEvent::Update, [before.as_str()]) {
+            return TagOutcome::Error(e);
+        }
+        match self.commit(HookEvent::Update, |store| {
+            store.tasks[abs] = task;
+            Ok(())
+        }) {
             Ok(()) => TagOutcome::Added {
                 abs,
                 name: today.to_string(),
@@ -585,9 +591,13 @@ impl Store {
         if task.raw == before {
             return TagOutcome::Unchanged;
         }
-        self.push_history();
-        self.tasks[abs] = task;
-        match self.persist_with_hook(HookEvent::Update) {
+        if let Err(e) = self.pre_commit(HookEvent::Update, [before.as_str()]) {
+            return TagOutcome::Error(e);
+        }
+        match self.commit(HookEvent::Update, |store| {
+            store.tasks[abs] = task;
+            Ok(())
+        }) {
             Ok(()) => TagOutcome::Removed {
                 abs,
                 name: "today".to_string(),
@@ -1818,7 +1828,8 @@ mod tests {
         const RAW: &str = "(B) plan +proj @desk id:1\n\
                            pack p:1\n\
                            water due:2026-05-06 rec:1d\n\
-                           x 2026-05-01 filed\n";
+                           x 2026-05-01 filed\n\
+                           x 2026-05-01 old @today myday:2026-05-05\n";
         type Mutation = fn(&mut Store) -> bool;
         let cases: &[(&str, Mutation)] = &[
             ("priority", |s| {
@@ -1919,6 +1930,22 @@ mod tests {
                     s.replace_all(Vec::new()),
                     ReplaceOutcome::Error(StoreError::Write(_))
                 )
+            }),
+            // Fork-only mutations, ported to the same commit pattern.
+            ("complete failed", |s| {
+                matches!(
+                    s.complete_failed(0, Some("bank down")),
+                    CompleteOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("set my day", |s| {
+                matches!(
+                    s.set_my_day(0, "2026-05-06"),
+                    TagOutcome::Error(StoreError::Write(_))
+                )
+            }),
+            ("clear my day", |s| {
+                matches!(s.clear_my_day(4), TagOutcome::Error(StoreError::Write(_)))
             }),
         ];
         let raws = |s: &Store| -> Vec<String> { s.tasks().iter().map(|t| t.raw.clone()).collect() };
