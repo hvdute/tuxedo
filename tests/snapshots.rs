@@ -267,6 +267,17 @@ fn list_default() {
 }
 
 #[test]
+fn list_terminal_theme() {
+    let mut app = make_app();
+    let idx = tuxedo::theme::all()
+        .iter()
+        .position(|t| t.name == "Terminal")
+        .expect("Terminal theme registered");
+    app.prefs.set_theme_idx(idx);
+    snapshot_app("list_terminal_theme", &app);
+}
+
+#[test]
 fn list_with_search() {
     let mut app = make_app();
     app.set_search("work".to_string());
@@ -334,6 +345,22 @@ fn list_sidebar_empty_hints() {
 }
 
 #[test]
+fn list_collapsed_group() {
+    // `za` on the first task folds its group into one `[+]` row.
+    let mut app = make_app();
+    app.toggle_group();
+    snapshot_app("list_collapsed_group", &app);
+}
+
+#[test]
+fn grouping_picker() {
+    let mut app = make_app();
+    app.enter_pick_grouping();
+    app.pick_grouping_step(true);
+    snapshot_app("grouping_picker", &app);
+}
+
+#[test]
 fn archive_view() {
     let mut app = make_app();
     app.set_view(View::Archive);
@@ -390,6 +417,25 @@ fn help_overlay() {
     let mut app = make_app();
     app.mode = Mode::Help;
     snapshot_app("help_overlay", &app);
+}
+
+/// On a terminal too short for the whole overlay, the help scrolls instead
+/// of clipping: the bottom border shows the visible range, and scrolling to
+/// the end (clamped from an overshoot) reveals the last FORMAT row.
+#[test]
+fn help_overlay_scrolls_on_a_short_terminal() {
+    let mut app = make_app();
+    app.mode = Mode::Help;
+    let top = render_text(&app, COLS, 20);
+    assert!(top.contains("NAVIGATION"), "{top}");
+    assert!(top.contains("j/k scroll · 1–16 of 30"), "{top}");
+    assert!(!top.contains("x DATE BODY"), "{top}");
+
+    app.set_help_scroll(u16::MAX);
+    let end = render_text(&app, COLS, 20);
+    assert_eq!(app.help_scroll(), 14, "clamped to the last full page");
+    assert!(end.contains("x DATE BODY"), "{end}");
+    assert!(end.contains("15–30 of 30"), "{end}");
 }
 
 #[test]

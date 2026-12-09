@@ -31,6 +31,8 @@ mod types;
 mod visibility;
 
 #[cfg(test)]
+mod grouping_tests;
+#[cfg(test)]
 pub(crate) mod test_support;
 
 pub use crate::core::Archive;
@@ -50,10 +52,10 @@ pub use palette::CommandPaletteState;
 pub use prefs::{Layout, Prefs};
 pub use selection::Selection;
 pub use types::{
-    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, LEADER_WINDOW, Mode,
-    SavedFilter, Sort, UNDO_LIMIT, View,
+    AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterTarget, GroupBy, LEADER_WINDOW,
+    Mode, SavedFilter, Sort, UNDO_LIMIT, View,
 };
-pub use visibility::GroupKey;
+pub use visibility::{GroupKey, Row};
 
 /// File and optional 1-based line to open in the user's editor after the
 /// TUI temporarily restores the terminal.
@@ -125,6 +127,8 @@ pub struct App {
     flash_state: Flash,
     pub chord: Chord,
     pub count: Count,
+    /// Bindings shared by input dispatch and action guidance.
+    pub keybinds: crate::keybinds::KeyBindings,
     pub file_path: PathBuf,
     /// Config path set by the binary, shared by preference saves, reloads and
     /// the settings display. `None` uses the XDG default for preference saves.
@@ -139,6 +143,19 @@ pub struct App {
     /// Parallel to `visible_cache`: `visible_blocked[i]` is true when the row
     /// is blocked by an undone `p:` child. Always false in Archive.
     visible_blocked: Vec<bool>,
+    /// Cursor stops in display order: every visible task, except that a
+    /// collapsed group contributes a single folded row instead of its tasks.
+    /// Without collapsed groups this mirrors `visible_cache` one-to-one.
+    rows: Vec<visibility::Row>,
+    /// Groups folded with `za`, valid for the grouping in `collapsed_under`.
+    collapsed: Vec<visibility::GroupKey>,
+    /// Effective grouping the collapsed set was recorded under; a different
+    /// grouping has different groups, so the set is dropped when it changes.
+    collapsed_under: GroupBy,
+    /// Highlighted row in the `fg` grouping picker.
+    pub grouping_pick_idx: usize,
+    /// Mode to return to when the grouping picker closes (Normal or Settings).
+    grouping_pick_prior: Mode,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
     /// e.g. in tests). The UI compares this against `version::BASE_VERSION` to
@@ -187,6 +204,9 @@ pub struct App {
     /// token in the detail pane's last render, so a click on the token text
     /// (not just its row) can be resolved back to a filter target.
     pub(crate) detail_token_index: RefCell<Vec<(usize, u16, u16, FilterTarget)>>,
+    /// First visible row of the help overlay; see [`App::help_scroll`].
+    /// A `Cell` because the renderer clamps it to the content height.
+    help_scroll: Cell<u16>,
     /// Handle to the in-TUI capture server. `None` until the first time
     /// the user presses `s` (or invokes "show capture QR" from the
     /// palette). Once bound, the entry stays for the rest of the
@@ -268,12 +288,18 @@ impl App {
             flash_state: Flash::default(),
             chord: Chord::default(),
             count: Count::default(),
+            keybinds: crate::keybinds::KeyBindings::default(),
             file_path,
             config_path: None,
             should_quit: false,
             visible_cache: Vec::new(),
             visible_groups: Vec::new(),
             visible_blocked: Vec::new(),
+            rows: Vec::new(),
+            collapsed: Vec::new(),
+            collapsed_under: GroupBy::None,
+            grouping_pick_idx: 0,
+            grouping_pick_prior: Mode::Normal,
             latest_version: None,
             update_check: None,
             saved_filters,
@@ -287,6 +313,7 @@ impl App {
             filters_row_index: RefCell::new(Vec::new()),
             detail_rect: Cell::new(Rect::default()),
             detail_token_index: RefCell::new(Vec::new()),
+            help_scroll: Cell::new(0),
             share: None,
             note_settings,
             pending_editor_target: None,
@@ -535,6 +562,16 @@ impl App {
             path,
             line: Some(line),
         });
+    }
+
+    /// First visible row of the help overlay. The renderer clamps it to the
+    /// content, so key handlers may overshoot (e.g. `G` sets `u16::MAX`).
+    pub fn help_scroll(&self) -> u16 {
+        self.help_scroll.get()
+    }
+
+    pub fn set_help_scroll(&self, row: u16) {
+        self.help_scroll.set(row);
     }
 
     pub fn queue_link(&mut self, url: String) {

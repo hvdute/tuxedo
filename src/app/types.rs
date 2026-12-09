@@ -27,7 +27,7 @@ pub enum Mode {
     Visual,
     Help,
     Settings,
-    PromptProject,       // text input → add project on current task
+    PromptProject,       // text input → add/remove project on current task
     PromptContext,       // text input → add/remove context on current task
     PromptFailReason,    // text input → optional reason, then mark failed + complete
     PromptRenameProject, // text input → rename all project occurrences on current project in project list
@@ -44,6 +44,8 @@ pub enum Mode {
     /// Theme picker dialog — j/k to preview themes, Enter to accept,
     /// Esc to revert.
     PickTheme,
+    /// Grouping picker (`fg`) — j/k to move, Enter to apply, Esc to cancel.
+    PickGrouping,
     /// First-run welcome prompt, shown when `tuxedo` is launched with no
     /// target and no `./todo.txt` exists. `c` creates `./todo.txt`, `s`
     /// opens the bundled sample, `q`/`Esc` quits without creating anything.
@@ -112,6 +114,66 @@ impl FromStr for Sort {
             "due" => Ok(Sort::Due),
             "created" => Ok(Sort::Created),
             "file" => Ok(Sort::File),
+            _ => Err(()),
+        }
+    }
+}
+
+/// How the list view groups tasks under section headers, independent of the
+/// sort that orders tasks inside each group. `Auto` follows the sort, which
+/// is the long-standing behavior: priority sort groups by priority, due sort
+/// by due bucket, file order has no groups.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum GroupBy {
+    #[default]
+    Auto,
+    None,
+    Priority,
+    Due,
+}
+
+impl GroupBy {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::None, Self::Priority, Self::Due];
+
+    /// The grouping actually applied under `sort`.
+    pub fn effective(self, sort: Sort) -> Self {
+        match (self, sort) {
+            (Self::Auto, Sort::Priority) => Self::Priority,
+            (Self::Auto, Sort::Due) => Self::Due,
+            (Self::Auto, Sort::File) => Self::None,
+            _ => self,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "follow sort",
+            Self::None => "none",
+            Self::Priority => "priority",
+            Self::Due => "due date",
+        }
+    }
+}
+
+impl fmt::Display for GroupBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::Priority => "priority",
+            Self::Due => "due",
+        })
+    }
+}
+
+impl FromStr for GroupBy {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "none" => Ok(Self::None),
+            "priority" => Ok(Self::Priority),
+            "due" => Ok(Self::Due),
             _ => Err(()),
         }
     }

@@ -45,6 +45,10 @@ pub enum Action {
     /// `fs` — name the active `/`-search and persist it.
     SaveCurrentFilter,
     CycleSort,
+    /// `fg` — open the grouping picker.
+    PickGrouping,
+    /// `za` — collapse or expand the group the cursor is in.
+    ToggleGroup,
     BeginPromptProject,
     BeginPromptContext,
     ToggleLeftPane,
@@ -76,8 +80,12 @@ pub enum Action {
     OpenLink,
     /// `#` — prompt for a GitHub issue number and append `github:<n>`.
     BeginPromptGithub,
-    /// Edit the current task with $EDITOR (or a fallback editor).
+    /// `E` — edit the current task's line in `$VISUAL` / `$EDITOR`.
     LaunchEditor,
+    /// Open the whole todo.txt in `$VISUAL` / `$EDITOR`; the list reloads
+    /// when the editor exits. No default key (command palette, or bind
+    /// `edit_file` in keybinds.toml).
+    EditFile,
 }
 
 impl Action {
@@ -118,6 +126,8 @@ impl Action {
             "pick_saved_filter" => Some(Self::PickSavedFilter),
             "save_current_filter" => Some(Self::SaveCurrentFilter),
             "cycle_sort" => Some(Self::CycleSort),
+            "pick_grouping" => Some(Self::PickGrouping),
+            "toggle_group" => Some(Self::ToggleGroup),
             "begin_prompt_project" | "prompt_project" => Some(Self::BeginPromptProject),
             "begin_prompt_context" | "prompt_context" => Some(Self::BeginPromptContext),
             "toggle_left_pane" => Some(Self::ToggleLeftPane),
@@ -141,6 +151,7 @@ impl Action {
             "open_link" => Some(Self::OpenLink),
             "begin_prompt_github" | "prompt_github" => Some(Self::BeginPromptGithub),
             "launch_editor" => Some(Self::LaunchEditor),
+            "edit_file" => Some(Self::EditFile),
             _ => None,
         }
     }

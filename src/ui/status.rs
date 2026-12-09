@@ -1,9 +1,11 @@
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::action::Action;
 use crate::app::{App, DialogInputMode, Mode, View};
 use crate::ui::dialog::draft_cursor_spans;
 
@@ -32,6 +34,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::CommandPalette => "COMMAND".into(),
         Mode::Share => "SHARE".into(),
         Mode::PickTheme => "PICK THEME".into(),
+        Mode::PickGrouping => "GROUP BY".into(),
         Mode::Welcome => "WELCOME".into(),
         Mode::PromptGithub => "GITHUB".into(),
     };
@@ -49,40 +52,50 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         mode_label = format!("{mode_label} · {f}").into();
     }
 
-    let hint: std::borrow::Cow<'static, str> = match app.mode {
+    let hint_text;
+    let hint: &str = match app.mode {
         Mode::Insert => match app.draft.input_mode() {
             DialogInputMode::Normal => {
-                "h/l navigate · w/b/e word · i/a insert · Enter save · Esc cancel".into()
+                "h/l navigate · w/b/e word · i/a insert · Enter save · Esc cancel"
             }
-            DialogInputMode::Insert => "Enter save · Esc normal".into(),
+            DialogInputMode::Insert => "Enter save · Esc normal",
         },
-        Mode::Visual => "space toggle · x complete · dd delete · Esc cancel".into(),
-        Mode::Help => "? close help".into(),
-        Mode::Settings => "Esc back".into(),
-        // A pending bulk target means `c` / `+` was opened from Visual mode:
-        // the hint names the selection size so the scope is unambiguous.
-        Mode::PromptProject if app.pending_bulk_tag.is_some() => format!(
-            "add +project to {} tasks · Enter save · Esc cancel",
-            app.selection.len()
-        )
-        .into(),
-        Mode::PromptContext if app.pending_bulk_tag.is_some() => format!(
-            "add @context to {} tasks · Enter save · Esc cancel",
-            app.selection.len()
-        )
-        .into(),
-        Mode::PromptProject => "type +project name · Enter save · Esc cancel".into(),
-        Mode::PromptContext => "type @context name · Enter toggle · Esc cancel".into(),
-        Mode::PromptFailReason => "optional reason · Enter fail · Esc cancel".into(),
-        Mode::PickProject => "j/k or ↑↓ cycle projects · r rename · Enter keep · Esc clear".into(),
-        Mode::PickContext => "j/k or ↑↓ cycle contexts · r rename · Enter keep · Esc clear".into(),
-        Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert".into(),
-        Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel".into(),
-        Mode::CommandPalette => "type to filter · Enter run · Esc cancel".into(),
-        Mode::Share => "scan the QR · any key dismisses".into(),
-        Mode::Welcome => "c create ./todo.txt · s open sample · q quit".into(),
-        Mode::PromptGithub => "issue number (123 or #123) · Enter save · Esc cancel".into(),
-        _ => "j/k · n new · r reschedule · x done · / search · ? help · u undo · q quit".into(),
+        Mode::Visual => {
+            hint_text = visual_hint(app);
+            &hint_text
+        }
+        Mode::Help => "? close help",
+        Mode::Settings => "Esc back",
+        Mode::PromptProject if app.pending_bulk_tag.is_some() => {
+            hint_text = format!(
+                "add +project to {} tasks · Enter save · Esc cancel",
+                app.selection.len()
+            );
+            &hint_text
+        }
+        Mode::PromptContext if app.pending_bulk_tag.is_some() => {
+            hint_text = format!(
+                "add @context to {} tasks · Enter save · Esc cancel",
+                app.selection.len()
+            );
+            &hint_text
+        }
+        Mode::PromptProject => "type +project name · Enter toggle · Esc cancel",
+        Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
+        Mode::PromptFailReason => "optional reason · Enter fail · Esc cancel",
+        Mode::PickProject => "j/k or ↑↓ cycle projects · r rename · Enter keep · Esc clear",
+        Mode::PickContext => "j/k or ↑↓ cycle contexts · r rename · Enter keep · Esc clear",
+        Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
+        Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",
+        Mode::CommandPalette => "type to filter · Enter run · Esc cancel",
+        Mode::PickGrouping => "j/k or ↑↓ choose · Enter apply · Esc cancel",
+        Mode::Share => "scan the QR · any key dismisses",
+        Mode::Welcome => "c create ./todo.txt · s open sample · q quit",
+        Mode::PromptGithub => "issue number (123 or #123) · Enter save · Esc cancel",
+        _ => {
+            hint_text = normal_hint(app);
+            &hint_text
+        }
     };
 
     let mut right_parts = Vec::new();
@@ -166,48 +179,96 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let chip = Paragraph::new(Span::styled(
         chip_text,
         Style::default()
-            .bg(chip_bg)
-            .fg(theme.mode_fg)
+            .bg(chip_bg.color)
+            .ink(theme.mode_fg)
             .add_modifier(Modifier::BOLD),
     ))
-    .style(Style::default().bg(theme.statusbar));
+    .style(Style::default().bg(theme.statusbar.color));
     frame.render_widget(chip, chip_area);
 
     let mid_line = Line::from(vec![
         Span::raw("  "),
-        Span::styled(hint, Style::default().fg(theme.status_fg)),
+        Span::styled(hint, Style::default().ink(theme.status_fg)),
     ])
-    .style(Style::default().bg(theme.statusbar));
+    .style(Style::default().bg(theme.statusbar.color));
     frame.render_widget(
-        Paragraph::new(mid_line).style(Style::default().bg(theme.statusbar)),
+        Paragraph::new(mid_line).style(Style::default().bg(theme.statusbar.color)),
         mid_area,
     );
 
     let right_line = if let Some(suffix) = update_suffix {
         Line::from(vec![
-            Span::styled(right_text, Style::default().fg(theme.dim)),
+            Span::styled(right_text, Style::default().ink(theme.dim)),
             Span::styled(
                 suffix,
                 Style::default()
-                    .fg(theme.accent)
+                    .ink(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" ", Style::default().fg(theme.dim)),
+            Span::styled(" ", Style::default().ink(theme.dim)),
         ])
-        .style(Style::default().bg(theme.statusbar))
+        .style(Style::default().bg(theme.statusbar.color))
     } else {
         Line::from(Span::styled(
             format!("{right_text} "),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         ))
-        .style(Style::default().bg(theme.statusbar))
+        .style(Style::default().bg(theme.statusbar.color))
     };
     frame.render_widget(
         Paragraph::new(right_line)
-            .style(Style::default().bg(theme.statusbar))
+            .style(Style::default().bg(theme.statusbar.color))
             .right_aligned(),
         right_area,
     );
+}
+
+/// `key label` hints from the first effective key of each action, so custom
+/// bindings are advertised and unbound actions drop out.
+fn action_hints(app: &App, actions: &[(Action, &str)]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|&(action, label)| {
+            let key = app.keybinds.effective_keys(action).into_iter().next()?;
+            Some(format!("{key} {label}"))
+        })
+        .collect()
+}
+
+fn normal_hint(app: &App) -> String {
+    let first = |action| app.keybinds.effective_keys(action).into_iter().next();
+    let mut parts = Vec::new();
+    match (first(Action::CursorDown), first(Action::CursorUp)) {
+        (Some(down), Some(up)) => parts.push(format!("{down}/{up}")),
+        (Some(key), None) | (None, Some(key)) => parts.push(key),
+        (None, None) => {}
+    }
+    parts.extend(action_hints(
+        app,
+        &[
+            (Action::BeginAdd, "new"),
+            (Action::Reschedule, "reschedule"),
+            (Action::ToggleComplete, "done"),
+            (Action::BeginSearch, "search"),
+            (Action::OpenHelp, "help"),
+            (Action::Undo, "undo"),
+            (Action::Quit, "quit"),
+        ],
+    ));
+    parts.join(" · ")
+}
+
+fn visual_hint(app: &App) -> String {
+    action_hints(
+        app,
+        &[
+            (Action::ToggleSelected, "toggle"),
+            (Action::ToggleComplete, "complete"),
+            (Action::Delete, "delete"),
+            (Action::EscapeStack, "cancel"),
+        ],
+    )
+    .join(" · ")
 }
 
 pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
@@ -219,7 +280,7 @@ pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             "/",
             Style::default()
-                .fg(theme.accent)
+                .ink(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
@@ -227,13 +288,13 @@ pub fn render_command_line(frame: &mut Frame, area: Rect, app: &App) {
     spans.extend(draft_cursor_spans(
         app.draft.text(),
         app.draft.cursor(),
-        theme.fg,
-        theme.bg,
+        theme.fg.color,
+        theme.bg.color,
     ));
-    spans.push(Span::styled(suggestion, Style::default().fg(theme.dim)));
-    let line = Line::from(spans).style(Style::default().bg(theme.bg));
+    spans.push(Span::styled(suggestion, Style::default().ink(theme.dim)));
+    let line = Line::from(spans).style(Style::default().bg(theme.bg.color));
     frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme.bg)),
+        Paragraph::new(line).style(Style::default().bg(theme.bg.color)),
         area,
     );
 }

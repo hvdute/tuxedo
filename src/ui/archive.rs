@@ -1,3 +1,4 @@
+use crate::theme::InkStyle;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -9,7 +10,7 @@ use crate::ui::{header, keep_cursor_visible, task_row};
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    super::fill_bg(frame, area, Style::default().bg(theme.bg));
+    super::fill_bg(frame, area, Style::default().bg(theme.bg.color));
 
     let [header_area, _sp, body_area] = Layout::vertical([
         Constraint::Length(1),
@@ -50,9 +51,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         };
         let para = Paragraph::new(vec![Line::from(Span::styled(
             msg.to_string(),
-            Style::default().fg(theme.dim),
+            Style::default().ink(theme.dim),
         ))])
-        .style(Style::default().bg(theme.bg).fg(theme.fg));
+        .style(Style::default().bg(theme.bg.color).ink(theme.fg));
         frame.render_widget(para, body_area);
         return;
     }
@@ -68,6 +69,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     let mut last_date: Option<&str> = None;
     let mut cursor_line: Option<usize> = None;
+    // Date header of the cursor's group when the cursor is its first task.
+    let mut cursor_header_line: Option<usize> = None;
     let mut row_index: Vec<(usize, usize)> = Vec::new();
 
     for (i, (&abs, gk)) in visible.iter().zip(groups.iter()).enumerate() {
@@ -75,6 +78,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             GroupKey::ArchiveDate(d) => d.as_str(),
             _ => continue,
         };
+        let mut header_line = None;
         if last_date != Some(date) {
             if !lines.is_empty() {
                 for _ in 0..blank {
@@ -82,18 +86,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 }
             }
             let count = *counts.get(date).unwrap_or(&0);
+            header_line = Some(lines.len());
             lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(
                     date.to_string(),
                     Style::default()
-                        .fg(theme.accent)
+                        .ink(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::raw("  "),
                 Span::styled(
                     format!("{} completed", count),
-                    Style::default().fg(theme.dim),
+                    Style::default().ink(theme.dim),
                 ),
             ]));
             last_date = Some(date);
@@ -115,6 +120,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         };
         if i == app.cursor {
             cursor_line = Some(lines.len());
+            cursor_header_line = header_line;
         }
         row_index.push((lines.len(), i));
         lines.push(task_row::build_line(task, opts, theme));
@@ -124,6 +130,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let scroll = keep_cursor_visible(
         scroll_cell.get(),
         cursor_line,
+        cursor_header_line,
         body_area.height,
         lines.len(),
     );
@@ -131,7 +138,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     app.view_row_index[View::Archive.idx()].replace(row_index);
 
     let para = Paragraph::new(lines)
-        .style(Style::default().bg(theme.bg).fg(theme.fg))
+        .style(Style::default().bg(theme.bg.color).ink(theme.fg))
         .scroll((scroll, 0));
     frame.render_widget(para, body_area);
 }

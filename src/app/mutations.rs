@@ -32,6 +32,7 @@ impl App {
                 self.after_mutation(abs);
             }
             CompleteOutcome::CompletedSpawned { next, .. } => {
+                self.selection.insert_index(next);
                 self.flash("completed +next");
                 self.after_mutation(next);
             }
@@ -130,78 +131,70 @@ impl App {
             PriorityOutcome::Changed { abs, .. } => self.after_mutation(abs),
             PriorityOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             PriorityOutcome::OutOfRange => {}
+            PriorityOutcome::TaskDone => self.flash("press x to reactivate first"),
             PriorityOutcome::Error(e) => self.flash(format!("priority failed: {e}")),
         }
     }
 
     pub fn move_tasks(&mut self, down: bool) {
+        // Positions (into `visible_cache`) of the tasks on screen; tasks in a
+        // collapsed group are neither moved nor swapped past.
+        let shown: Vec<usize> = (0..self.visible_cache.len())
+            .filter(|&pos| !self.is_collapsed(&self.visible_groups[pos]))
+            .collect();
+        let task = |pos: usize| &self.store.tasks()[self.visible_cache[pos]];
+        // Neighbours may trade places only within one sort tie of one group.
+        let same_slot = |a: usize, b: usize| {
+            self.visible_groups[a] == self.visible_groups[b]
+                && same_sort_key(self.prefs.sort, task(a), task(b))
+        };
         let moving_selection = self.mode == Mode::Visual && !self.selection.is_empty();
         if moving_selection {
-            let visible_selected = self
-                .visible_cache
+            let selected: Vec<usize> = shown
                 .iter()
-                .filter(|&&abs| self.selection.is_selected(abs))
-                .count();
-            if visible_selected != self.selection.len() {
+                .copied()
+                .filter(|&pos| self.selection.is_selected(self.visible_cache[pos]))
+                .collect();
+            if selected.len() != self.selection.len() {
                 self.flash("selection includes hidden tasks");
                 return;
             }
-            let spans_sort_groups = {
-                let mut selected = self.selection.iter();
-                selected.next().is_some_and(|first| {
-                    selected.any(|abs| {
-                        !same_sort_key(
-                            self.prefs.sort,
-                            &self.store.tasks()[first],
-                            &self.store.tasks()[abs],
-                        )
-                    })
-                })
-            };
-            if spans_sort_groups {
+            if selected.iter().any(|&pos| !same_slot(selected[0], pos)) {
                 self.flash("selection spans sort groups");
                 return;
             }
         }
-        let mut moving: Vec<bool> = self
-            .visible_cache
+        let current = self.cur_abs();
+        let mut moving: Vec<bool> = shown
             .iter()
-            .enumerate()
-            .map(|(cursor, &abs)| {
+            .map(|&pos| {
+                let abs = self.visible_cache[pos];
                 if moving_selection {
                     self.selection.is_selected(abs)
                 } else {
-                    cursor == self.cursor
+                    Some(abs) == current
                 }
             })
             .collect();
         let mut swaps = Vec::new();
         if down {
-            for cursor in (0..moving.len().saturating_sub(1)).rev() {
-                if moving[cursor]
-                    && !moving[cursor + 1]
-                    && same_sort_key(
-                        self.prefs.sort,
-                        &self.store.tasks()[self.visible_cache[cursor]],
-                        &self.store.tasks()[self.visible_cache[cursor + 1]],
-                    )
-                {
-                    swaps.push((self.visible_cache[cursor], self.visible_cache[cursor + 1]));
-                    moving.swap(cursor, cursor + 1);
+            for i in (0..moving.len().saturating_sub(1)).rev() {
+                if moving[i] && !moving[i + 1] && same_slot(shown[i], shown[i + 1]) {
+                    swaps.push((
+                        self.visible_cache[shown[i]],
+                        self.visible_cache[shown[i + 1]],
+                    ));
+                    moving.swap(i, i + 1);
                 }
             }
         } else {
-            for cursor in 1..moving.len() {
-                if moving[cursor]
-                    && !moving[cursor - 1]
-                    && same_sort_key(
-                        self.prefs.sort,
-                        &self.store.tasks()[self.visible_cache[cursor]],
-                        &self.store.tasks()[self.visible_cache[cursor - 1]],
-                    )
-                {
-                    swaps.push((self.visible_cache[cursor], self.visible_cache[cursor - 1]));
-                    moving.swap(cursor, cursor - 1);
+            for i in 1..moving.len() {
+                if moving[i] && !moving[i - 1] && same_slot(shown[i], shown[i - 1]) {
+                    swaps.push((
+                        self.visible_cache[shown[i]],
+                        self.visible_cache[shown[i - 1]],
+                    ));
+                    moving.swap(i, i - 1);
                 }
             }
         }
@@ -216,20 +209,23 @@ impl App {
             }
             return;
         }
-        let Some(mut follow_abs) = self.visible_cache.get(self.cursor).copied() else {
-            return;
-        };
-        for &(abs, target) in &swaps {
-            if follow_abs == abs {
-                follow_abs = target;
-            } else if follow_abs == target {
-                follow_abs = abs;
+        let follow = current.map(|mut follow_abs| {
+            for &(abs, target) in &swaps {
+                if follow_abs == abs {
+                    follow_abs = target;
+                } else if follow_abs == target {
+                    follow_abs = abs;
+                }
             }
-        }
+            follow_abs
+        });
         match self.store.move_tasks(&swaps) {
             MoveOutcome::Moved => {
                 self.selection.remap_swaps(&swaps);
-                self.after_mutation(follow_abs);
+                match follow {
+                    Some(abs) => self.after_mutation(abs),
+                    None => self.recompute_visible(),
+                }
             }
             MoveOutcome::Unchanged | MoveOutcome::OutOfRange => {}
             MoveOutcome::Aborted(r) => self.handle_reconcile_abort(r),
@@ -240,6 +236,7 @@ impl App {
     pub fn delete(&mut self, abs: usize) {
         match self.store.delete(abs) {
             DeleteOutcome::Deleted { .. } => {
+                self.selection.remove_indices(&[abs]);
                 self.flash("deleted");
                 self.recompute_visible();
                 self.clamp_cursor();
@@ -336,16 +333,20 @@ impl App {
         }
     }
 
-    pub fn add_project_to_current(&mut self, name: &str) {
+    pub fn toggle_project_on_current(&mut self, name: &str) {
         let Some(abs) = self.cur_abs() else {
             return;
         };
-        match self.store.add_project(abs, name) {
+        match self.store.toggle_project(abs, name) {
             TagOutcome::Added { abs, name } => {
                 self.flash(format!("+{name}"));
                 self.after_mutation(abs);
             }
-            TagOutcome::Removed { .. } | TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
+            TagOutcome::Removed { abs, name } => {
+                self.flash(format!("removed +{name}"));
+                self.after_mutation(abs);
+            }
+            TagOutcome::Unchanged | TagOutcome::OutOfRange => {}
             TagOutcome::InvalidName => self.flash("invalid project name"),
             TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             TagOutcome::Error(e) => self.flash(format!("invalid: {e}")),
@@ -439,6 +440,9 @@ impl App {
         self.open_note_for_current_with_create(true);
     }
 
+    /// Open the current task's note in the editor; when `create` is set,
+    /// also create the file (rendering the configured template) and append
+    /// `note:<path>` to the task when it doesn't exist yet.
     fn open_note_for_current_with_create(&mut self, create: bool) {
         let Some(task) = self.cur_task().cloned() else {
             return;
@@ -565,13 +569,24 @@ impl App {
             }
             UndoOutcome::Nothing => {}
             UndoOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            UndoOutcome::DoneChanged => {
+                self.recompute_visible();
+                self.flash("done.txt changed on disk — reloaded, undo history cleared");
+            }
             UndoOutcome::Error(e) => self.flash(format!("write failed: {e}")),
         }
     }
 
     pub fn archive_completed(&mut self) {
+        let done: Vec<usize> = self
+            .tasks()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, task)| task.done.then_some(i))
+            .collect();
         match self.store.archive_completed() {
             ArchiveOutcome::Archived { count } => {
+                self.selection.remove_indices(&done);
                 self.flash(format!("archived {count}"));
                 self.recompute_visible();
                 self.clamp_cursor();
@@ -661,20 +676,34 @@ mod tests {
     }
 
     #[test]
-    fn add_project_rejects_whitespace_in_name() {
+    fn toggle_project_rejects_whitespace_in_name() {
         let mut app = build_app("a +health\n");
-        app.add_project_to_current("two words");
+        app.toggle_project_on_current("two words");
         assert_eq!(app.tasks()[0].projects, vec!["health"]);
         assert_eq!(app.tasks()[0].raw, "a +health");
         assert_eq!(app.flash_active(), Some("invalid project name"));
     }
 
     #[test]
-    fn add_project_accepts_dashes_underscores_unicode() {
+    fn toggle_project_removes_existing_project() {
+        let mut app = build_app("a +health +work\n");
+        app.toggle_project_on_current("health");
+        assert_eq!(app.tasks()[0].projects, vec!["work"]);
+        assert_eq!(app.tasks()[0].raw, "a +work");
+        assert_eq!(app.flash_active(), Some("removed +health"));
+        let disk = std::fs::read_to_string(&app.file_path).expect("read todo file");
+        assert_eq!(disk, "a +work\n");
+        app.toggle_project_on_current("health");
+        assert_eq!(app.tasks()[0].projects, vec!["work", "health"]);
+        assert_eq!(app.flash_active(), Some("+health"));
+    }
+
+    #[test]
+    fn toggle_project_accepts_dashes_underscores_unicode() {
         let mut app = build_app("a\n");
-        app.add_project_to_current("life-admin_2026");
+        app.toggle_project_on_current("life-admin_2026");
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026"]);
-        app.add_project_to_current("café");
+        app.toggle_project_on_current("café");
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026", "café"]);
     }
 
@@ -835,6 +864,24 @@ mod tests {
         assert_eq!(app.flash_active(), Some("no note; press O to create"));
         assert!(app.take_pending_editor_target().is_none());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn open_note_with_token_but_missing_file_does_not_create_it() {
+        let dir = test_path().with_extension("notes");
+        let cfg = Config {
+            notes_dir: Some(dir.to_string_lossy().into_owned()),
+            ..Config::default()
+        };
+        let raw = "Write PR summary note:projects/gone.md\n";
+        let mut app = build_app_with_config(raw, cfg);
+
+        app.open_note_for_current();
+
+        assert_eq!(app.tasks()[0].raw, raw.trim());
+        assert_eq!(app.flash_active(), Some("note missing; press O to create"));
+        assert!(app.take_pending_editor_target().is_none());
+        assert!(!dir.join("projects/gone.md").exists());
     }
 
     #[test]

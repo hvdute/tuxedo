@@ -15,12 +15,12 @@ use ratatui::crossterm::event::{
 use std::io::Write;
 
 use tuxedo::action::{Action, RecAction};
-use tuxedo::app::{AddOutcome, App, CalendarTarget, DialogInputMode, Mode, OverlayKind, View};
+use tuxedo::app::{AddOutcome, App, CalendarTarget, DialogInputMode, Mode, OverlayKind, Row, View};
 use tuxedo::cli;
 use tuxedo::config::Config;
 use tuxedo::config_watcher;
 use tuxedo::core::TagKind;
-use tuxedo::keybinds::{KeyBindings, ResolvedKey};
+use tuxedo::keybinds::{KeyBindings, is_exit_key};
 use tuxedo::theme;
 use tuxedo::ui::hyperlinks;
 use tuxedo::{clipboard, todo, ui, update};
@@ -34,7 +34,9 @@ fn main() -> Result<()> {
     if let Some(code) = tuxedo::cmd::run(&argv)? {
         std::process::exit(code);
     }
-    let arg = argv.first().cloned();
+    // `--search-up` may appear anywhere; the rest is parsed positionally.
+    let search_up_flag = argv.iter().any(|a| a == "--search-up");
+    let arg = argv.iter().find(|a| *a != "--search-up").cloned();
     match arg.as_deref() {
         Some("help") | Some("--help") | Some("-h") => {
             print_usage();
@@ -62,13 +64,23 @@ fn main() -> Result<()> {
     );
     // `start_mode` is `Welcome` only on a true first run (no target and no
     // ./todo.txt); every other entry opens straight into Normal.
-    let (path, start_mode) = match arg.as_deref() {
-        Some("--sample") => (cli::sample_path()?, Mode::Normal),
-        _ => match cli::resolve_target(arg)? {
-            cli::Target::File(p) => (p, Mode::Normal),
+    let cfg = Config::load();
+    let search_up = search_up_flag || tuxedo::cmd::search_parent_dirs(&cfg);
+    let (path, done, start_mode) = match arg.as_deref() {
+        Some("--sample") => {
+            let sample = cli::sample_path()?;
+            let done = cli::done_path(&sample);
+            (sample, done, Mode::Normal)
+        }
+        _ => match cli::resolve_target(arg, search_up)? {
+            cli::Target::File(r) => (r.todo, r.done, Mode::Normal),
             // Open into the welcome prompt backed by an as-yet-uncreated
             // ./todo.txt; `handle_welcome` materializes the file the user picks.
-            cli::Target::FirstRun => (std::path::PathBuf::from("todo.txt"), Mode::Welcome),
+            cli::Target::FirstRun => {
+                let todo = std::path::PathBuf::from("todo.txt");
+                let done = cli::done_path(&todo);
+                (todo, done, Mode::Welcome)
+            }
         },
     };
     // A freshly-created file is empty; otherwise read it. We accept NotFound
@@ -84,24 +96,23 @@ fn main() -> Result<()> {
         }
     };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let cfg = Config::load();
-    let keybinds = KeyBindings::load();
     // Load user-supplied themes before constructing App, so the theme named
     // in cfg can resolve to a custom theme on the first `Prefs::from_config`.
+    let use_256 = cfg.color_mode.unwrap_or_default().use_256_from_env();
     let theme_warnings = match theme::themes_dir() {
         Some(dir) => {
             let (user_themes, warnings) = theme::load_user_themes(&dir);
-            theme::init(user_themes);
+            theme::init(user_themes, use_256);
             warnings
         }
         None => {
-            theme::init(Vec::new());
+            theme::init(Vec::new(), use_256);
             Vec::new()
         }
     };
-    let done = cli::done_path(&path);
     let mut app_state = App::new_with_done(path.clone(), done, body, today, cfg);
     app_state.config_path = Config::path();
+    app_state.keybinds = KeyBindings::load();
     app_state.mode = start_mode;
     // Start the config hot-reload watcher.
     let config_rx = app_state
@@ -143,7 +154,7 @@ fn main() -> Result<()> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let title = ui::title::terminal_title(&path, home.as_deref(), ui::title::DEFAULT_BUDGET);
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title));
-    let result = run(terminal, &mut app_state, &keybinds, config_rx);
+    let result = run(terminal, &mut app_state, config_rx);
     if app_state.prefs.mouse {
         set_mouse_capture(false);
     }
@@ -163,14 +174,15 @@ fn main() -> Result<()> {
 }
 
 fn print_usage() {
-    println!("usage: tuxedo [FILE]                 launch the TUI");
+    println!("usage: tuxedo [--search-up] [FILE]   launch the TUI");
     println!("       tuxedo <command> [args]       run a one-shot command");
     println!("       tuxedo update");
     println!("       tuxedo help");
     println!();
     println!("Without FILE or a command, opens ./todo.txt if present; otherwise");
     println!("prompts to create ./todo.txt here or open a sample todo.txt, in");
-    println!("the interactive TUI.");
+    println!("the interactive TUI. With --search-up (or search_parent_dirs = true");
+    println!("in config), the nearest todo.txt in a parent directory is used.");
     println!();
     println!("Inside the TUI, press `s` to expose a phone-friendly capture");
     println!("endpoint on your LAN and show a QR code for it. Captures land");
@@ -200,8 +212,11 @@ fn print_usage() {
     println!("  -h, --help       show this message and exit");
     println!("  -V, --version    print version and exit");
     println!("      --sample     open the sample todo.txt in the TUI");
+    println!("      --search-up  look for todo.txt in parent directories too");
     println!();
     println!("Environment:");
+    println!("  An existing ./todo.txt (or one found by --search-up) takes precedence");
+    println!("  over these and archives into its sibling done.txt.");
     println!("  TODO_DIR     directory holding todo.txt / done.txt");
     println!("  TODO_FILE    path to the todo file (default $TODO_DIR/todo.txt)");
     println!("  DONE_FILE    path to the archive file (default sibling done.txt)");
@@ -210,7 +225,6 @@ fn print_usage() {
 fn run(
     mut terminal: DefaultTerminal,
     app: &mut App,
-    keybinds: &KeyBindings,
     config_rx: Option<mpsc::Receiver<()>>,
 ) -> Result<()> {
     let mut dirty = true;
@@ -272,7 +286,7 @@ fn run(
         if event::poll(timeout)? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    handle_key(app, key, keybinds);
+                    handle_key(app, key);
                     if let Some(target) = app.take_pending_editor_target() {
                         let result = with_editor(&mut terminal, mouse_captured, |ed| {
                             run_editor_at_line(ed, &target.path, target.line)
@@ -325,13 +339,14 @@ fn run(
 /// apply it to the app. Returns `true` when a reload was attempted (whether
 /// successful or not) so the caller can trigger a redraw.
 ///
-/// Deferred while `Mode::PickTheme` is open: its live preview
+/// Deferred while `Mode::PickTheme` or `Mode::PickGrouping` is open. The
+/// theme picker's live preview
 /// (`pick_theme_step`) mutates `prefs.theme_idx` in memory without saving,
 /// so an unrelated reload landing mid-preview would silently clobber it
 /// back to whatever's on disk. The signal stays queued in `rx` and is
 /// applied on the first poll after the picker closes.
 fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
-    if app.mode == Mode::PickTheme {
+    if matches!(app.mode, Mode::PickTheme | Mode::PickGrouping) {
         return false;
     }
     let rx = match rx {
@@ -512,12 +527,7 @@ fn next_timeout(app: &App) -> Duration {
     }
 }
 
-fn is_exit_key(key: KeyEvent) -> bool {
-    key.code == KeyCode::Char('q')
-        || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)
-}
-
-fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
+fn handle_key(app: &mut App, key: KeyEvent) {
     // Detect external edits before processing the key. On detection the
     // file is reloaded, the keystroke is consumed (re-press to act on the
     // new state), and the per-mutator checks become no-ops downstream.
@@ -525,7 +535,7 @@ fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
         return;
     }
     match app.mode {
-        Mode::Insert => handle_insert(app, key, keybinds),
+        Mode::Insert => handle_insert(app, key),
         Mode::Search => handle_search(app, key),
         Mode::Help => handle_help(app, key),
         Mode::Settings => handle_settings(app, key),
@@ -538,10 +548,11 @@ fn handle_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
         | Mode::PromptGithub => handle_prompt(app, key),
         Mode::PickProject | Mode::PickContext | Mode::PickSavedFilter => handle_pick(app, key),
         Mode::PickTheme => handle_pick_theme(app, key),
+        Mode::PickGrouping => handle_pick_grouping(app, key),
         Mode::CommandPalette => handle_command_palette(app, key),
         Mode::Share => handle_share(app, key),
         Mode::Welcome => handle_welcome(app, key),
-        Mode::Normal | Mode::Visual => handle_normal(app, key, keybinds),
+        Mode::Normal | Mode::Visual => handle_normal(app, key),
     }
     app.run_pending_hook();
 }
@@ -818,7 +829,7 @@ fn handle_insert_normal(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn handle_insert(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
+fn handle_insert(app: &mut App, key: KeyEvent) {
     if app.draft.input_mode() == DialogInputMode::Normal {
         handle_insert_normal(app, key);
         return;
@@ -835,7 +846,7 @@ fn handle_insert(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
             return;
         }
         Some(OverlayKind::RecurrenceBuilder) => {
-            handle_insert_rec_builder(app, key, keybinds);
+            handle_insert_rec_builder(app, key);
             return;
         }
         Some(OverlayKind::PriorityChooser) => {
@@ -968,7 +979,8 @@ fn handle_insert_calendar(app: &mut App, key: KeyEvent) {
         KeyCode::Char('j') | KeyCode::Down => app.calendar_move(0, 1),
         KeyCode::Char('t') => app.calendar_set_relative(0),
         KeyCode::Char('T') => app.calendar_set_relative(1),
-        KeyCode::Char('w') => app.calendar_set_relative(7),
+        KeyCode::Char('w') => app.calendar_move(0, 1),
+        KeyCode::Char('W') => app.calendar_move(0, -1),
         KeyCode::Char('m') => app.calendar_add_months(1),
         KeyCode::Char('M') => app.calendar_add_months(-1),
         KeyCode::Char('x') => app.calendar_clear(),
@@ -978,31 +990,10 @@ fn handle_insert_calendar(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn handle_insert_rec_builder(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
-    // Custom `[recurrence]` bindings win over the built-ins, matching how
-    // `[normal]` is layered in `resolve_normal_key`.
-    if let Some(action) = keybinds.resolve_recurrence(key) {
+fn handle_insert_rec_builder(app: &mut App, key: KeyEvent) {
+    if let Some(action) = app.keybinds.recurrence_action(key) {
         apply_rec_action(app, action);
-        return;
     }
-    let action = match key.code {
-        // Horizontal keys change the focused field's *value*: both the unit
-        // and the mode render as horizontal segmented controls, so Left/Right
-        // moving along them is the affordance the layout already suggests.
-        KeyCode::Char('h') | KeyCode::Left => RecAction::ValuePrev,
-        KeyCode::Char('l') | KeyCode::Right => RecAction::ValueNext,
-        // Vertical keys (and Tab) move *between* fields.
-        KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => RecAction::FocusNext,
-        KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => RecAction::FocusPrev,
-        // `=` is the unshifted `+` on US keyboards — accept both so users
-        // don't have to chord Shift to bump the interval.
-        KeyCode::Char('+') | KeyCode::Char('=') => RecAction::ValueNext,
-        KeyCode::Char('-') | KeyCode::Char('_') => RecAction::ValuePrev,
-        KeyCode::Enter => RecAction::Accept,
-        KeyCode::Esc => RecAction::Cancel,
-        _ => return,
-    };
-    apply_rec_action(app, action);
 }
 
 fn apply_rec_action(app: &mut App, action: RecAction) {
@@ -1045,10 +1036,29 @@ fn handle_search(app: &mut App, key: KeyEvent) {
     }
 }
 
+/// Rows `Ctrl-d` / `Ctrl-u` / `PageDown` / `PageUp` move the help overlay.
+const HELP_PAGE: u16 = 10;
+
 fn handle_help(app: &mut App, key: KeyEvent) {
     if is_exit_key(key) || matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
         app.mode = Mode::Normal;
+        return;
     }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let row = app.help_scroll();
+    // Overshooting is fine: the renderer clamps to the last full page.
+    let row = match key.code {
+        KeyCode::Char('j') | KeyCode::Down => row.saturating_add(1),
+        KeyCode::Char('k') | KeyCode::Up => row.saturating_sub(1),
+        KeyCode::Char('d') if ctrl => row.saturating_add(HELP_PAGE),
+        KeyCode::Char('u') if ctrl => row.saturating_sub(HELP_PAGE),
+        KeyCode::PageDown => row.saturating_add(HELP_PAGE),
+        KeyCode::PageUp => row.saturating_sub(HELP_PAGE),
+        KeyCode::Char('g') | KeyCode::Home => 0,
+        KeyCode::Char('G') | KeyCode::End => u16::MAX,
+        _ => return,
+    };
+    app.set_help_scroll(row);
 }
 
 fn handle_settings(app: &mut App, key: KeyEvent) {
@@ -1070,6 +1080,18 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Char('M') => apply_action(app, Action::ToggleMyDayFilter),
         KeyCode::Char('B') => apply_action(app, Action::ToggleShowBlocked),
         KeyCode::Char('S') => apply_action(app, Action::CycleSort),
+        KeyCode::Char('f') => app.chord.arm('f'),
+        KeyCode::Char('g') if app.chord.consume('f') => app.enter_pick_grouping(),
+        _ => {}
+    }
+}
+
+fn handle_pick_grouping(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => app.pick_grouping_step(true),
+        KeyCode::Char('k') | KeyCode::Up => app.pick_grouping_step(false),
+        KeyCode::Enter => app.pick_grouping_accept(),
+        KeyCode::Esc => app.pick_grouping_cancel(),
         _ => {}
     }
 }
@@ -1207,7 +1229,7 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
                 Some(TagKind::Project) => app.add_project_to_selected(&value),
                 Some(TagKind::Context) => app.add_context_to_selected(&value),
                 None => match prev_mode {
-                    Mode::PromptProject => app.add_project_to_current(&value),
+                    Mode::PromptProject => app.toggle_project_on_current(&value),
                     Mode::PromptContext => app.toggle_context_on_current(&value),
                     Mode::PromptFailReason => app.complete_failed_on_current(&value),
                     Mode::PromptSaveFilter => app.save_current_filter_as(&value),
@@ -1234,122 +1256,9 @@ fn handle_prompt(app: &mut App, key: KeyEvent) {
 ///
 /// Mutates the chord state because chord progress is part of interpreting
 /// the key, not a separate concern.
-fn resolve_normal_key(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) -> Option<Action> {
-    match keybinds.resolve_normal(key, &mut app.chord) {
-        Some(ResolvedKey::Action(action)) => return Some(action),
-        Some(ResolvedKey::Pending) => return None,
-        None => {}
-    }
-
-    if is_exit_key(key) {
-        return Some(Action::Quit);
-    }
-
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    if ctrl {
-        return match key.code {
-            KeyCode::Char('d') => Some(Action::HalfPageDown),
-            KeyCode::Char('u') => Some(Action::HalfPageUp),
-            KeyCode::Char('p') => Some(Action::OpenCommandPalette),
-            KeyCode::Char('o') => Some(Action::OpenLink),
-            _ => None,
-        };
-    }
-
-    // A leading `0` is not a count; it only extends one already pending.
-    if let KeyCode::Char(c @ '0'..='9') = key.code
-        && (c != '0' || app.count.active().is_some())
-    {
-        app.count.push_digit(c);
-        return None;
-    }
-
-    Some(match key.code {
-        KeyCode::Char('j') | KeyCode::Down => Action::CursorDown,
-        KeyCode::Char('k') | KeyCode::Up => Action::CursorUp,
-        KeyCode::Char('J') => Action::MoveTaskDown,
-        KeyCode::Char('K') => Action::MoveTaskUp,
-        KeyCode::Char('G') => Action::CursorBottom,
-        // First 'g' arms the chord; second 'g' fires CursorTop.
-        KeyCode::Char('g') if app.chord.toggle('g') => Action::CursorTop,
-        KeyCode::Char('n') => Action::BeginAdd,
-        KeyCode::Char('r') => Action::Reschedule,
-        KeyCode::Char('a') => Action::ToggleArchiveView,
-        KeyCode::Char('l') => Action::GoList,
-        KeyCode::Char('e') => Action::BeginEdit,
-        KeyCode::Char('i') => Action::BeginEditInsert,
-        KeyCode::Char('E') => Action::EditTaskInEditor,
-        KeyCode::Char('o') => Action::OpenNote,
-        KeyCode::Char('O') => Action::CreateOrOpenNote,
-        // `E` belongs to the fork's EditTaskInEditor (in-place line jump);
-        // upstream's LaunchEditor is palette/rebind-only on the fork.
-        KeyCode::Char('x') => Action::ToggleComplete,
-        // Uppercase `X` completes as failed, taking an optional reason.
-        KeyCode::Char('X') => Action::CompleteFailed,
-        // 'dd' chord. First press arms; second fires.
-        KeyCode::Char('d') if app.chord.toggle('d') => Action::Delete,
-        // 'yy' chord copies the whole line; 'yb' (after 'y' is armed) copies
-        // the body only. Plain 'y' just arms the leader.
-        KeyCode::Char('y') if app.chord.toggle('y') => Action::CopyLine,
-        KeyCode::Char('b') if app.chord.consume('y') => Action::CopyBody,
-        KeyCode::Char('p') => {
-            // After 'f' arms, 'fp' opens the project picker. Otherwise plain
-            // 'p' cycles priority.
-            if app.chord.consume('f') {
-                Action::PickProject
-            } else {
-                Action::CyclePriority
-            }
-        }
-        KeyCode::Char('c') => {
-            if app.chord.consume('f') {
-                Action::PickContext
-            } else {
-                Action::BeginPromptContext
-            }
-        }
-        KeyCode::Char('/') => Action::BeginSearch,
-        KeyCode::Char('?') => Action::OpenHelp,
-        KeyCode::Char(',') => Action::OpenSettings,
-        KeyCode::Char(':') => Action::OpenCommandPalette,
-        KeyCode::Char('u') => Action::Undo,
-        KeyCode::Char('v') => Action::ToggleVisual,
-        KeyCode::Char(' ') => Action::ToggleSelected,
-        KeyCode::Char('A') => Action::ArchiveCompleted,
-        // First 'f' arms the leader; a second 'f' (`ff`) opens the saved-
-        // search picker. Mirrors the `fp`/`fc` pattern below.
-        KeyCode::Char('f') => {
-            if app.chord.consume('f') {
-                Action::PickSavedFilter
-            } else {
-                Action::ArmF
-            }
-        }
-        KeyCode::Char('s') => {
-            // `fs` saves the active search; plain 's' opens the share QR.
-            if app.chord.consume('f') {
-                Action::SaveCurrentFilter
-            } else {
-                Action::OpenShare
-            }
-        }
-        KeyCode::Char('S') => Action::CycleSort,
-        KeyCode::Char('+') => Action::BeginPromptProject,
-        KeyCode::Char('[') => Action::ToggleLeftPane,
-        KeyCode::Char(']') => Action::ToggleRightPane,
-        KeyCode::Char('T') => Action::OpenThemePicker,
-        KeyCode::Char('D') => Action::CycleDensity,
-        KeyCode::Char('L') => Action::ToggleLineNum,
-        KeyCode::Char('H') => Action::ToggleShowDone,
-        KeyCode::Char('F') => Action::ToggleShowFuture,
-        KeyCode::Char('m') => Action::ToggleMyDay,
-        KeyCode::Char('M') => Action::ToggleMyDayFilter,
-        KeyCode::Char('B') => Action::ToggleShowBlocked,
-        KeyCode::Esc => Action::EscapeStack,
-        KeyCode::Char('W') => Action::ChangeWeekStart,
-        KeyCode::Char('#') => Action::BeginPromptGithub,
-        _ => return None,
-    })
+fn resolve_normal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    app.keybinds
+        .resolve_action(key, &mut app.chord, &mut app.count)
 }
 
 fn apply_action(app: &mut App, action: Action) {
@@ -1385,6 +1294,8 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::BeginPromptProject
             | Action::BeginPromptContext
             | Action::CompleteFailed
+            | Action::PickGrouping
+            | Action::ToggleGroup
             | Action::ToggleShowDone
             | Action::ToggleShowFuture
             | Action::ToggleMyDay
@@ -1397,6 +1308,8 @@ fn apply_action(app: &mut App, action: Action) {
             }
             // The archive keeps its completion-date order, so `S` has nothing
             // to cycle to — say so instead of the generic read-only hint.
+            // (Slice 3's upstream per-view archive filter folds this into
+            // the generic gate message.)
             Action::CycleSort => {
                 app.flash("archive sorts by completion date");
                 return;
@@ -1404,7 +1317,7 @@ fn apply_action(app: &mut App, action: Action) {
             _ => {}
         }
     }
-    let len = app.visible_indices().len();
+    let len = app.rows().len();
     match action {
         Action::Quit => app.should_quit = true,
         Action::CursorDown => {
@@ -1510,7 +1423,10 @@ fn apply_action(app: &mut App, action: Action) {
             app.draft_clear();
             app.clear_search();
         }
-        Action::OpenHelp => app.mode = Mode::Help,
+        Action::OpenHelp => {
+            app.set_help_scroll(0);
+            app.mode = Mode::Help;
+        }
         Action::OpenSettings => app.mode = Mode::Settings,
         Action::OpenCommandPalette => {
             // Snapshot the current mode (Normal or Visual) so cancel/run
@@ -1567,6 +1483,8 @@ fn apply_action(app: &mut App, action: Action) {
             }
         }
         Action::CycleSort => app.cycle_sort(),
+        Action::PickGrouping => app.enter_pick_grouping(),
+        Action::ToggleGroup => app.toggle_group(),
         Action::BeginPromptProject => {
             // In Visual mode with rows ticked, the prompt targets the whole
             // selection (bulk add); otherwise it stays single-task.
@@ -1691,11 +1609,12 @@ fn apply_action(app: &mut App, action: Action) {
                 app.start_editor_edit(idx, raw);
             }
         }
+        Action::EditFile => app.queue_editor_path(app.file_path.clone()),
     }
 }
 
-fn handle_normal(app: &mut App, key: KeyEvent, keybinds: &KeyBindings) {
-    if let Some(action) = resolve_normal_key(app, key, keybinds) {
+fn handle_normal(app: &mut App, key: KeyEvent) {
+    if let Some(action) = resolve_normal_key(app, key) {
         apply_action(app, action);
         // A count applies only to the action it prefixes (e.g. `3x` must
         // not leave a pending 3 for a later `j`).
@@ -1734,10 +1653,14 @@ fn copy_payload(app: &App, body_only: bool) -> Option<String> {
     };
     if app.view() == View::List && app.mode == Mode::Visual && !app.selection.is_empty() {
         let lines: Vec<_> = app
-            .visible_indices()
+            .rows()
             .iter()
-            .filter(|&&abs| app.selection.is_selected(abs))
-            .map(|&abs| format(&app.tasks()[abs].raw))
+            .filter_map(|row| match row {
+                Row::Task(abs) if app.selection.is_selected(*abs) => {
+                    Some(format(&app.tasks()[*abs].raw))
+                }
+                _ => None,
+            })
             .collect();
         return (lines.len() == app.selection.len()).then(|| lines.join("\n"));
     }
@@ -1767,7 +1690,7 @@ mod tests {
     }
 
     fn resolve(app: &mut App, key: KeyEvent) -> Option<Action> {
-        resolve_normal_key(app, key, &KeyBindings::default())
+        resolve_normal_key(app, key)
     }
 
     fn task_lines(app: &App) -> Vec<&str> {
@@ -1836,6 +1759,45 @@ mod tests {
         handle_welcome(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.should_quit, "Esc must quit");
         assert!(!path.exists(), "Esc must not create a file");
+    }
+
+    #[test]
+    fn grouping_picker_opens_from_list_and_settings_and_returns_there() {
+        let mut app = build_app();
+        handle_key(&mut app, key('f'));
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.mode, Mode::PickGrouping);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+
+        app.mode = Mode::Settings;
+        handle_settings(&mut app, key('f'));
+        handle_settings(&mut app, key('g'));
+        assert_eq!(app.mode, Mode::PickGrouping);
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Settings);
+        assert_eq!(app.prefs.group_by, tuxedo::app::GroupBy::None);
+    }
+
+    #[test]
+    fn za_chord_folds_and_unfolds_the_current_group() {
+        let mut app = build_app_with_archive("(A) a1\n(A) a2\n(B) b1\n", None);
+        handle_key(&mut app, key('z'));
+        handle_key(&mut app, key('a'));
+        assert_eq!(app.rows().len(), 2, "group A folded to one row");
+        assert_eq!(app.view(), View::List, "`a` after `z` is not archive view");
+        handle_key(&mut app, key('j'));
+        assert_eq!(app.cur_abs(), Some(2));
+        handle_key(&mut app, key('k'));
+        handle_key(&mut app, key('z'));
+        handle_key(&mut app, key('a'));
+        assert_eq!(app.rows().len(), 3);
+        // Enter stays unbound in the task list.
+        assert_eq!(
+            resolve(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            None
+        );
     }
 
     #[test]
@@ -1998,15 +1960,14 @@ mod tests {
 
     #[test]
     fn hash_prompt_appends_github_tag_from_keys() {
-        let kb = KeyBindings::default();
         let mut app = build_app();
         assert_eq!(resolve(&mut app, ctrl('o')), Some(Action::OpenLink));
-        handle_key(&mut app, key('#'), &kb);
+        handle_key(&mut app, key('#'));
         assert_eq!(app.mode, Mode::PromptGithub);
         for c in "#17".chars() {
-            handle_key(&mut app, key(c), &kb);
+            handle_key(&mut app, key(c));
         }
-        handle_key(&mut app, KeyEvent::from(KeyCode::Enter), &kb);
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
         assert_eq!(app.mode, Mode::Normal);
         assert_eq!(app.cur_task().map(|t| t.raw.as_str()), Some("a github:17"));
     }
@@ -2064,33 +2025,33 @@ mod tests {
     #[test]
     fn custom_keybinds_override_builtins() {
         let mut app = build_app();
-        let keybinds = KeyBindings::parse("[normal]\nopen_help = \"q\"\n");
+        app.keybinds = KeyBindings::parse("[normal]\nopen_help = \"q\"\n");
         assert_eq!(
-            resolve_normal_key(&mut app, key('q'), &keybinds),
+            resolve_normal_key(&mut app, key('q')),
             Some(Action::OpenHelp)
         );
         assert_eq!(
-            resolve_normal_key(&mut app, ctrl('d'), &keybinds),
+            resolve_normal_key(&mut app, ctrl('d')),
             Some(Action::HalfPageDown),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('n'), &keybinds),
+            resolve_normal_key(&mut app, key('n')),
             Some(Action::BeginAdd),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('r'), &keybinds),
+            resolve_normal_key(&mut app, key('r')),
             Some(Action::Reschedule),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('a'), &keybinds),
+            resolve_normal_key(&mut app, key('a')),
             Some(Action::ToggleArchiveView),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('A'), &keybinds),
+            resolve_normal_key(&mut app, key('A')),
             Some(Action::ArchiveCompleted),
         );
         assert_eq!(
-            resolve_normal_key(&mut app, key('S'), &keybinds),
+            resolve_normal_key(&mut app, key('S')),
             Some(Action::CycleSort),
         );
     }
@@ -2220,7 +2181,7 @@ mod tests {
             Mode::PromptProject | Mode::PromptContext | Mode::PromptFailReason => {
                 handle_prompt(app, k)
             }
-            _ => handle_normal(app, k, &KeyBindings::default()),
+            _ => handle_normal(app, k),
         }
     }
 
@@ -2469,9 +2430,8 @@ mod tests {
     }
 
     fn press(app: &mut App, keys: &str) {
-        let kb = KeyBindings::default();
         for c in keys.chars() {
-            handle_normal(app, key(c), &kb);
+            handle_normal(app, key(c));
         }
     }
 
@@ -2766,6 +2726,7 @@ mod tests {
     fn visual_selection_crosses_sort_groups_in_file_sort() {
         let mut app = build_app_with_archive("(A) first\n(B) second\n(C) third\n", None);
         app.prefs.sort = Sort::File;
+        app.recompute_visible();
         app.mode = Mode::Visual;
         app.selection.toggle(0);
         app.selection.toggle(1);
@@ -2904,6 +2865,16 @@ mod tests {
         apply_action(&mut app, Action::Delete);
         assert_eq!(app.archive().len(), 0);
         assert_eq!(app.tasks().len(), 1, "todo.txt must be untouched");
+    }
+
+    #[test]
+    fn cycle_priority_on_done_task_flashes_and_keeps_line() {
+        let raw = "x 2026-05-05 2026-05-01 report pri:A";
+        let mut app = build_app_with_raw(&format!("{raw}\n"));
+        apply_action(&mut app, Action::ToggleShowDone);
+        apply_action(&mut app, Action::CyclePriority);
+        assert_eq!(app.flash_active(), Some("press x to reactivate first"));
+        assert_eq!(app.tasks()[0].raw, raw);
     }
 
     #[test]
@@ -3139,6 +3110,38 @@ mod tests {
     }
 
     #[test]
+    fn calendar_w_and_shift_w_step_a_week_from_focused_date() {
+        let mut app = build_app_with_due();
+        apply_action(&mut app, Action::Reschedule);
+        let focused = |app: &App| app.calendar_state().expect("calendar open").focused;
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 6, 30).expect("valid date")
+        );
+
+        // `w` moves relative to the focused date, not today, so it composes with `m`.
+        handle_insert_calendar(&mut app, key('m'));
+        handle_insert_calendar(&mut app, key('w'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 8, 6).expect("valid date")
+        );
+        handle_insert_calendar(&mut app, key('w'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 8, 13).expect("valid date")
+        );
+
+        handle_insert_calendar(&mut app, key('W'));
+        handle_insert_calendar(&mut app, key('W'));
+        handle_insert_calendar(&mut app, key('W'));
+        assert_eq!(
+            focused(&app),
+            NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid date")
+        );
+    }
+
+    #[test]
     fn begin_add_seeds_draft_from_active_filter() {
         let mut app = build_app();
         app.set_project_filter(Some("work".to_string()));
@@ -3183,7 +3186,6 @@ mod tests {
         // Regression: h/l/j/k all called `recurrence_focus`, so no navigation
         // key could change a field's value — only `+`/`-` did, and the hint
         // advertising them was clipped off the bottom of the popup.
-        let binds = KeyBindings::default();
         let mut app = build_app();
         app.open_recurrence_builder();
         assert_eq!(
@@ -3192,22 +3194,22 @@ mod tests {
         );
 
         // Horizontal keys change the value and leave focus put.
-        handle_insert_rec_builder(&mut app, key('l'), &binds);
+        handle_insert_rec_builder(&mut app, key('l'));
         let s = app.recurrence_state().expect("builder open");
         assert_eq!(s.field, BuilderField::Interval, "h/l must not move focus");
         assert_eq!(s.interval, 2, "l must increment the interval");
-        handle_insert_rec_builder(&mut app, code(KeyCode::Left), &binds);
+        handle_insert_rec_builder(&mut app, code(KeyCode::Left));
         assert_eq!(app.recurrence_state().expect("builder open").interval, 1);
 
         // Vertical keys move focus and leave the value put.
-        handle_insert_rec_builder(&mut app, key('j'), &binds);
+        handle_insert_rec_builder(&mut app, key('j'));
         let s = app.recurrence_state().expect("builder open");
         assert_eq!(s.field, BuilderField::Unit, "j must move focus");
         assert_eq!(s.interval, 1, "j must not change the interval");
 
         // With Unit focused, horizontal now cycles the unit.
         let before = app.recurrence_state().expect("builder open").unit;
-        handle_insert_rec_builder(&mut app, key('l'), &binds);
+        handle_insert_rec_builder(&mut app, key('l'));
         assert_ne!(
             app.recurrence_state().expect("builder open").unit,
             before,
@@ -3215,12 +3217,12 @@ mod tests {
         );
 
         // Tab / k also move focus.
-        handle_insert_rec_builder(&mut app, code(KeyCode::Tab), &binds);
+        handle_insert_rec_builder(&mut app, code(KeyCode::Tab));
         assert_eq!(
             app.recurrence_state().expect("builder open").field,
             BuilderField::Mode
         );
-        handle_insert_rec_builder(&mut app, key('k'), &binds);
+        handle_insert_rec_builder(&mut app, key('k'));
         assert_eq!(
             app.recurrence_state().expect("builder open").field,
             BuilderField::Unit
@@ -3234,16 +3236,16 @@ mod tests {
         // `[recurrence]` swaps the built-in meaning of `l`: it should move
         // focus rather than change the value, proving custom bindings are
         // consulted before the defaults.
-        let binds = KeyBindings::parse("[recurrence]\nfocus_next = \"l\"\n");
         let mut app = build_app();
+        app.keybinds = KeyBindings::parse("[recurrence]\nfocus_next = \"l\"\n");
         app.open_recurrence_builder();
-        handle_insert_rec_builder(&mut app, key('l'), &binds);
+        handle_insert_rec_builder(&mut app, key('l'));
         let s = app.recurrence_state().expect("builder open");
         assert_eq!(s.field, BuilderField::Unit);
         assert_eq!(s.interval, 1, "rebound l must not touch the interval");
 
         // Keys the user did not rebind keep their built-in behavior.
-        handle_insert_rec_builder(&mut app, key('k'), &binds);
+        handle_insert_rec_builder(&mut app, key('k'));
         assert_eq!(
             app.recurrence_state().expect("builder open").field,
             BuilderField::Interval
@@ -3320,7 +3322,7 @@ mod tests {
         app.draft_clear();
         app.draft_insert_char('a');
         app.draft_insert_char('b');
-        handle_insert(&mut app, ctrl('h'), &KeyBindings::default());
+        handle_insert(&mut app, ctrl('h'));
         assert_eq!(app.draft.text(), "a");
     }
 
@@ -3378,6 +3380,29 @@ mod tests {
         );
 
         assert_eq!(app.cursor, 2);
+    }
+
+    #[test]
+    fn clicks_map_to_rows_when_a_group_is_folded() {
+        let mut app = build_app_with_archive("(A) a1\n(A) a2\n(B) b1\n(B) b2\n", None);
+        app.prefs.density = Density::Compact;
+        app.prefs.layout.left = false;
+        app.prefs.layout.right = false;
+        app.toggle_group(); // fold PRIORITY A: rows = [fold A, b1, b2]
+        render_for_mouse_test(&app);
+
+        // Lines: fold A, PRIORITY B header, b1, b2 (body starts at y = 2).
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 6, 4),
+        );
+        assert_eq!(app.cur_abs(), Some(2), "b1");
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 6, 2),
+        );
+        assert_eq!(app.cursor, 0, "the folded row is clickable");
+        assert_eq!(app.cur_abs(), None);
     }
 
     #[test]
@@ -3676,5 +3701,41 @@ mod tests {
         let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
         assert_eq!(on_disk, "a\nb\nc\n");
         assert!(app.flash_active().is_some_and(|f| f.contains("one line")));
+    }
+
+    /// #87: the palette's "edit todo.txt" queues the whole file for the
+    /// editor, and the run loop's reload picks up what the editor wrote.
+    #[cfg(unix)]
+    #[test]
+    fn edit_file_round_trip_reloads_the_list() {
+        let mut app = build_app();
+        apply_action(&mut app, Action::EditFile);
+        let path = app.take_pending_editor_path().expect("queues todo.txt");
+        assert_eq!(path, app.file_path);
+        let editor = fake_editor("editor-file", "a\\n(B) new +proj\\nc\\n");
+        tuxedo::editor::run_editor(&editor, &path).expect("editor runs");
+        app.check_external_changes();
+        let raws: Vec<&str> = app.tasks().iter().map(|t| t.raw.as_str()).collect();
+        assert_eq!(raws, ["a", "(B) new +proj", "c"]);
+    }
+
+    #[test]
+    fn help_scroll_keys_move_and_reopening_resets() {
+        let mut app = build_app();
+        apply_action(&mut app, Action::OpenHelp);
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('j'));
+        assert_eq!(app.help_scroll(), 2);
+        handle_key(&mut app, key('k'));
+        assert_eq!(app.help_scroll(), 1);
+        handle_key(&mut app, key('G'));
+        assert_eq!(app.help_scroll(), u16::MAX, "renderer clamps the overshoot");
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.help_scroll(), 0);
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('?'));
+        assert_eq!(app.mode, Mode::Normal);
+        apply_action(&mut app, Action::OpenHelp);
+        assert_eq!(app.help_scroll(), 0);
     }
 }

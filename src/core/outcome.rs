@@ -70,9 +70,15 @@ pub enum CompleteOutcome {
 
 #[derive(Debug)]
 pub enum PriorityOutcome {
-    Changed { abs: usize, priority: Option<char> },
+    Changed {
+        abs: usize,
+        priority: Option<char>,
+    },
     Aborted(Reconcile),
     OutOfRange,
+    /// The task is completed; its priority lives in a `pri:` tag until it is
+    /// reactivated, so it can't be changed.
+    TaskDone,
     Error(StoreError),
 }
 
@@ -210,6 +216,10 @@ pub enum UndoOutcome {
     Undone,
     Nothing,
     Aborted(Reconcile),
+    /// The step being undone also rewrote `done.txt`, and `done.txt` has
+    /// changed on disk since. Like an external `todo.txt` edit, this reloads
+    /// the archive and clears undo history instead of clobbering the edit.
+    DoneChanged,
     Error(StoreError),
 }
 

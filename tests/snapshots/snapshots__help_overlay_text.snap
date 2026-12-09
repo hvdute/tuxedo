@@ -5,32 +5,32 @@ expression: buffer_to_text(&buf)
  FILTERS                   ▶▮◀ /tmp/tuxedo-snapshot.txt  •  15 tas DETAIL                           
      ┌ tuxedo · help ─────────────────────────────────────────────────────────────────────────┐     
  PROJ│  NAVIGATION                                  VIEW                                      │     
-   +w│    j / k  (↓ / ↑)    next / previous task      /                 fuzzy search          │     
+   +w│    j, ↓ / k, ↑       next / previous task      /                 fuzzy search          │     
    +h│    gg / G            first / last task         fp / fc           filter project/context│     
    +f│    5j / 5k / 5G      count: move 5 / to #5     ff / fs           saved filter pick/save│     
-   +h│    Ctrl-d / Ctrl-u   page down / up            S                 cycle sort            │     
-   +l│                                                v                 multi-select, c/+ tags│     
+   +h│    Ctrl-d / Ctrl-u   page down / up            S / fg / za       sort / group by / fold│     
+   +l│                                                v                 visual / multi-select │     
    +p│  EDITING                                       l                 list view             │     
-   +t│    n                 new task                  a                 archive view · filter │     
-     │    e / i / E         dialog / editor           A                 archive completed     │rd   
- CONT│    r                 reschedule task           H                 show done in list     │     
-   @e│    x / X             complete / mark failed    F                 show future in list   │     
-   @h│    dd                delete task               m                 add/remove from my day│     
-   @l│    p                 cycle priority A→B→C→·    M                 show only my day      │     
-   @p│    J / K             move task down / up       B                 show blocked in list  │     
-     │    c                 add/remove context        [ / ]             toggle filter / detail│     
-     │    + / #             add project / issue       T                 theme picker          │     
-     │    yy / yb           copy line / body          D                 cycle density         │     
-     │    u                 undo                      L                 toggle line numbers   │     
-     │                                                                                        │     
-     │  RECURRENCE (rec:)                           SYSTEM                                    │     
-     │    j / k / Tab       next / prev field         : / Ctrl-P        command palette       │     
-     │    h / l / + / -     change value              s                 share capture QR      │     
-     │    Enter / Esc       save / cancel             Ctrl-O            open URL / link: tag  │     
-     │                                                ? / ,             help / settings       │     
-     │                                                q / Ctrl-c        quit                  │     
-     │────────────────────────────────────────────────────────────────────────────────────────│     
-     │  FORMAT                                                                                │     
-     └────────────────────────────────────────────────────────────────────────────────────────┘     
-                                                                                                    
+   +t│    n                 new task                  a                 archive view          │     
+     │    e / i             edit (normal / insert)    A                 archive completed     │rd   
+ CONT│    E                 edit in $EDITOR (in place)    H                 show done in list │     
+   @e│    r                 reschedule task           F                 show future in list   │     
+   @h│    x                 toggle complete           m / M             my day toggle / show o│     
+   @l│    X                 mark failed & complete    B                 show blocked in list  │     
+   @p│    dd                delete task               [ / ]             toggle filter / detail│     
+     │    p                 cycle priority A→B→C→·    T                 theme picker          │     
+     │    J / K             move task down / up       D                 cycle density         │     
+     │    c                 add/remove context        L                 toggle line numbers   │     
+     │    + / #             add/rm project / issue                                            │     
+     │    yy / yb           copy line / body        SYSTEM                                    │     
+     │    u                 undo                      :, Ctrl-p         command palette       │     
+     │                                                s                 share capture QR      │     
+     │  RECURRENCE (rec:)                             Ctrl-o            open URL / link: tag  │     
+     │    j, Tab / k        next / prev field         ? / ,             help / settings       │     
+     │    h, - / l, +       change value              q, Ctrl-c         quit                  │     
+     │    Enter / Esc       save / cancel                                                     │     
+     │── FORMAT ──────────────────────────────────────────────────────────────────────────────│     
+     │    (A)               priority A-Z              due:YYYY-MM-DD    due date (+1w = range)│     
+     │    YYYY-MM-DD        creation / done date      rec:Nu            recur (u in d/w/m/y/b)│     
+     └─────────────────────────────────────────────────────────────── j/k scroll · 1–28 of 30 ┘     
  HELP   ? close help                                         15 open · 2026-05-06 · tuxedo 2026.8.1

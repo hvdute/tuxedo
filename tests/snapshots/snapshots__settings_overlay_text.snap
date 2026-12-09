@@ -32,5 +32,5 @@ expression: buffer_to_text(&buf)
                                                                                                     
  BEHAVIOR                                                                                           
    default sort                priority (S to cycle)                                                
-                                                                                                    
+   group by                    follow sort (fg to choose)                                           
  SETTINGS   Esc back                                         15 open · 2026-05-06 · tuxedo 2026.8.1
