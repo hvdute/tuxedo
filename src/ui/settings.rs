@@ -83,6 +83,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             "  line numbers",
             Some(format!("{}  (L to toggle)", on(app.prefs.layout.line_num))),
         ),
+        ("  task count", Some(on(app.prefs.layout.task_count).into())),
         ("  status bar", Some(on(app.prefs.layout.status_bar).into())),
         (
             "  filter sidebar",
@@ -113,6 +114,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 "{}  (config: start_in_my_day)",
                 on(app.prefs.start_in_my_day)
             )),
+        ),
+        (
+            "  show blocked in list",
+            Some(format!("{}  (B to toggle)", on(app.prefs.show_blocked))),
         ),
         ("", Some("".into())),
         ("BEHAVIOR", None),

@@ -20,6 +20,7 @@ expression: buffer_to_text(&buf)
    theme                       Muted Slate ▾  (T to cycle)                                          
    density                     compact ▾  (D to cycle)                                              
    line numbers                on  (L to toggle)                                                    
+   task count                  on                                                                   
    status bar                  on                                                                   
    filter sidebar              on  ([ to toggle)                                                    
    detail sidebar              on  (] to toggle)                                                    
@@ -27,10 +28,9 @@ expression: buffer_to_text(&buf)
    show future in list         off  (F to toggle)                                                   
    hide unknown tags           on  (config: hide_unknown_keys)                                      
    start in my day             off  (config: start_in_my_day)                                       
+   show blocked in list        on  (B to toggle)                                                    
                                                                                                     
  BEHAVIOR                                                                                           
    default sort                priority (S to cycle)                                                
                                                                                                     
- KEYBINDINGS                                                                                        
-                               press ? for the full list                                            
  SETTINGS   Esc back                                         15 open · 2026-05-06 · tuxedo 2026.8.1

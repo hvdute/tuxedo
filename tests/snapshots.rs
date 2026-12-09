@@ -59,6 +59,13 @@ fn stabilize_version(text: String) -> String {
     )
 }
 
+fn scratch_config_path() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("tuxedo-snapshot-{}-{n}.toml", std::process::id()))
+}
+
 fn make_app() -> App {
     // Seed the fixture file on disk so any snapshot test that exercises a
     // mutation (which calls `check_external_changes` and compares disk vs
@@ -72,7 +79,7 @@ fn make_app() -> App {
         "2026-05-06".to_string(),
         Config::default(),
     );
-    app.config_path = Some(PathBuf::from(FIXTURE_CONFIG_PATH));
+    app.config_path = Some(scratch_config_path());
     // Pin note settings too: the settings overlay renders the resolved
     // notes dir, which otherwise depends on $NOTES_DIR / $HOME.
     app.note_settings = NoteSettings {
@@ -321,7 +328,7 @@ fn list_sidebar_empty_hints() {
         "2026-05-06".to_string(),
         Config::default(),
     );
-    app.config_path = Some(PathBuf::from(FIXTURE_CONFIG_PATH));
+    app.config_path = Some(scratch_config_path());
     app.prefs.density = Density::Compact;
     snapshot_app("list_sidebar_empty_hints", &app);
 }
@@ -409,6 +416,8 @@ fn fail_reason_prompt_wrapped() {
 #[test]
 fn settings_overlay() {
     let mut app = make_app();
+    // Rendering only: keep the displayed path stable without saving to it.
+    app.config_path = Some(PathBuf::from(FIXTURE_CONFIG_PATH));
     app.mode = Mode::Settings;
     snapshot_app("settings_overlay", &app);
 }
@@ -539,6 +548,36 @@ fn insert_priority_chooser() {
 }
 
 #[test]
+fn insert_priority_chooser_custom_ring() {
+    let mut app = make_app();
+    app.prefs.priority_presets = vec!['A', 'C', 'E', 'F'];
+    app.mode = Mode::Insert;
+    app.draft_set_insert("Buy milk +groceries".to_string());
+    app.draft
+        .set_overlay(Some(DraftOverlay::PriorityChooser(PriorityChooserState {
+            selected: 2,
+        })));
+    snapshot_app("insert_priority_chooser_custom_ring", &app);
+}
+
+/// A 26-letter ring does not fit the chooser on a short terminal. The popup
+/// clamps to the screen and the rows scroll, so the draw must stay inside the
+/// buffer rather than panicking on an out-of-bounds write.
+#[test]
+fn priority_chooser_clamps_to_a_short_screen() {
+    let mut app = make_app();
+    app.prefs.priority_presets = ('A'..='Z').collect();
+    app.mode = Mode::Insert;
+    app.draft_set_insert("Buy milk".to_string());
+    app.draft
+        .set_overlay(Some(DraftOverlay::PriorityChooser(PriorityChooserState {
+            selected: 25,
+        })));
+    let mut terminal = Terminal::new(TestBackend::new(COLS, 12)).expect("terminal init");
+    terminal.draw(|f| ui::draw(f, &app)).expect("draw frame");
+}
+
+#[test]
 fn empty_state() {
     let mut app = App::new(
         PathBuf::from(FIXTURE_PATH),
@@ -625,6 +664,7 @@ fn list_scrolls_to_keep_cursor_visible_when_below_fold() {
         "2026-05-06".to_string(),
         Config::default(),
     );
+    app.config_path = Some(scratch_config_path());
     app.prefs.density = Density::Compact;
     app.prefs.layout.left = false;
     app.prefs.layout.right = false;

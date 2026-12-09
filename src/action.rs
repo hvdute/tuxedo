@@ -58,6 +58,7 @@ pub enum Action {
     ToggleMyDay,
     /// `M` — show only today's My Day tasks.
     ToggleMyDayFilter,
+    ToggleShowBlocked,
     CopyLine,
     CopyBody,
     OpenNote,
@@ -70,6 +71,13 @@ pub enum Action {
     /// Open the theme picker dialog (j/k to preview, Enter to accept).
     OpenThemePicker,
     ChangeWeekStart,
+    /// `Ctrl-O` — open the current task's link (URL, `link:`, or a
+    /// `link.<key>` template) with the system opener.
+    OpenLink,
+    /// `#` — prompt for a GitHub issue number and append `github:<n>`.
+    BeginPromptGithub,
+    /// Edit the current task with $EDITOR (or a fallback editor).
+    LaunchEditor,
 }
 
 impl Action {
@@ -121,6 +129,7 @@ impl Action {
             "toggle_show_future" => Some(Self::ToggleShowFuture),
             "toggle_my_day" | "my_day" => Some(Self::ToggleMyDay),
             "toggle_my_day_filter" | "my_day_filter" => Some(Self::ToggleMyDayFilter),
+            "toggle_show_blocked" => Some(Self::ToggleShowBlocked),
             "copy_line" => Some(Self::CopyLine),
             "copy_body" => Some(Self::CopyBody),
             "open_note" | "note" => Some(Self::OpenNote),
@@ -129,6 +138,9 @@ impl Action {
             "open_share" | "share" => Some(Self::OpenShare),
             "open_theme_picker" | "theme_picker" => Some(Self::OpenThemePicker),
             "change_week_start" => Some(Self::ChangeWeekStart),
+            "open_link" => Some(Self::OpenLink),
+            "begin_prompt_github" | "prompt_github" => Some(Self::BeginPromptGithub),
+            "launch_editor" => Some(Self::LaunchEditor),
             _ => None,
         }
     }

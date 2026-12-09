@@ -5,20 +5,20 @@
 
 use super::App;
 use super::types::{AddOutcome, Mode, Sort, View};
-use crate::app::WeekStart;
 use crate::core::AddOutcome as CoreAdd;
 use crate::core::{
     ArchiveDeleteOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, MoveOutcome,
     PriorityOutcome, RenameOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
 };
+use crate::link;
 use crate::nl;
 use crate::note;
-use crate::todo::Task;
+use crate::todo::{self, Task};
 
 fn same_sort_key(sort: Sort, a: &Task, b: &Task) -> bool {
     match sort {
         Sort::Priority => a.priority == b.priority && a.due == b.due,
-        Sort::Due => a.due == b.due,
+        Sort::Due => a.due == b.due && a.priority == b.priority,
         Sort::Created => a.created_date == b.created_date,
         Sort::File => true,
     }
@@ -117,8 +117,16 @@ impl App {
         });
     }
 
+    /// Step the task at `abs` to the next priority in the configured ring.
+    /// The pre-read of the current priority is safe because `set_priority_at`
+    /// reconciles first and aborts if the file moved under us, so a stale
+    /// read can never be written.
     pub fn cycle_priority(&mut self, abs: usize) {
-        match self.store.cycle_priority(abs) {
+        let Some(current) = self.store.tasks().get(abs).map(|t| t.priority) else {
+            return;
+        };
+        let next = todo::next_in_cycle(current, &self.prefs.priority_presets);
+        match self.store.set_priority_at(abs, next) {
             PriorityOutcome::Changed { abs, .. } => self.after_mutation(abs),
             PriorityOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             PriorityOutcome::OutOfRange => {}
@@ -201,7 +209,7 @@ impl App {
             if moving.iter().any(|&selected| selected) {
                 self.flash(match self.prefs.sort {
                     Sort::Priority => "edge of priority/due group",
-                    Sort::Due => "edge of due-date group",
+                    Sort::Due => "edge of due/priority group",
                     Sort::Created => "edge of creation-date group",
                     Sort::File => "edge of list",
                 });
@@ -308,6 +316,26 @@ impl App {
         }
     }
 
+    /// Apply the result of an external `E` edit to task `idx`. Editor
+    /// failures (no editor, spawn error, non-zero exit, multi-line or empty
+    /// result) leave the file untouched and are flashed.
+    pub fn finish_editor_edit(&mut self, idx: usize, result: anyhow::Result<Option<String>>) {
+        match result {
+            Ok(Some(new_raw)) => match self.store.edit_line(idx, &new_raw) {
+                EditOutcome::Saved { abs } => {
+                    self.flash("saved");
+                    self.after_mutation(abs);
+                }
+                EditOutcome::Empty => self.flash("task text cannot be empty"),
+                EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
+                EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+                EditOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+            },
+            Ok(None) => self.flash("no changes"),
+            Err(e) => self.flash(format!("{e:#}")),
+        }
+    }
+
     pub fn add_project_to_current(&mut self, name: &str) {
         let Some(abs) = self.cur_abs() else {
             return;
@@ -321,6 +349,29 @@ impl App {
             TagOutcome::InvalidName => self.flash("invalid project name"),
             TagOutcome::Aborted(r) => self.handle_reconcile_abort(r),
             TagOutcome::Error(e) => self.flash(format!("invalid: {e}")),
+        }
+    }
+
+    /// Append `github:<n>` from the `#` prompt. Accepts `123` or `#123`;
+    /// anything else (empty, spaces, non-digits) is rejected with a flash so
+    /// a stray `github:` or extra body text never reaches the file.
+    pub fn add_github_issue_to_current(&mut self, input: &str) {
+        let Some(n) = link::issue_number(input) else {
+            self.flash("issue must be a number, e.g. 123 or #123");
+            return;
+        };
+        let Some(abs) = self.cur_task_index_in_tasks() else {
+            return;
+        };
+        let tag = format!("{}:{n}", link::GITHUB_KEY);
+        match self.store.append_at(abs, &tag) {
+            EditOutcome::Saved { abs } => {
+                self.flash(tag);
+                self.after_mutation(abs);
+            }
+            EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
+            EditOutcome::Error(e) => self.flash(format!("write failed: {e}")),
+            EditOutcome::Empty | EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
         }
     }
 
@@ -481,6 +532,26 @@ impl App {
         }
     }
 
+    /// `Ctrl-O`: queue the current task's first link (see [`crate::link`])
+    /// for the system opener. A `github:` tag without a `link.github`
+    /// template flashes how to configure one instead.
+    pub fn open_link_for_current(&mut self) {
+        let Some(task) = self.cur_task() else {
+            return;
+        };
+        if let Some(url) = link::find(&task.raw, &self.prefs.link_templates) {
+            self.flash(format!("opening {url}"));
+            self.queue_link(url);
+        } else if link::has_tag(&task.raw, link::GITHUB_KEY) {
+            self.flash(format!(
+                "add link.{} = https://github.com/OWNER/REPO/issues/{{}} to config.toml",
+                link::GITHUB_KEY
+            ));
+        } else {
+            self.flash("no link on this task");
+        }
+    }
+
     pub fn undo(&mut self) {
         match self.store.undo() {
             UndoOutcome::Undone => {
@@ -549,13 +620,12 @@ impl App {
         }
     }
 
+    /// Flip the calendar's first weekday, flash the new value, and persist
+    /// it like every other in-app preference toggle.
     pub fn toggle_week_start_date(&mut self) {
-        let week_start = match self.week_start {
-            WeekStart::Sunday => WeekStart::Monday,
-            WeekStart::Monday => WeekStart::Sunday,
-        };
-
-        self.week_start = week_start
+        let msg = self.prefs.cycle_week_start();
+        self.flash(msg);
+        self.save_prefs();
     }
 }
 
@@ -606,6 +676,63 @@ mod tests {
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026"]);
         app.add_project_to_current("café");
         assert_eq!(app.tasks()[0].projects, vec!["life-admin_2026", "café"]);
+    }
+
+    #[test]
+    fn github_prompt_strips_hash_and_saves_tag() {
+        let mut app = build_app("fix crash\n");
+        app.add_github_issue_to_current(" #42 ");
+        assert_eq!(app.tasks()[0].raw, "fix crash github:42");
+        let disk = std::fs::read_to_string(&app.file_path).expect("read todo file");
+        assert_eq!(disk, "fix crash github:42\n");
+    }
+
+    #[test]
+    fn github_prompt_rejects_empty_and_non_numeric_input() {
+        let mut app = build_app("fix crash\n");
+        for bad in ["", "   ", "#", "1 2", "abc", "#12x"] {
+            app.clear_flash();
+            app.add_github_issue_to_current(bad);
+            assert_eq!(app.tasks()[0].raw, "fix crash", "{bad:?} must not edit");
+            assert_eq!(
+                app.flash_active(),
+                Some("issue must be a number, e.g. 123 or #123"),
+                "{bad:?} must flash"
+            );
+        }
+    }
+
+    #[test]
+    fn open_link_expands_configured_template() {
+        let cfg = Config {
+            link_templates: vec![(
+                "github".into(),
+                "https://github.com/webstonehq/tuxedo/issues/{}".into(),
+            )],
+            ..Config::default()
+        };
+        let mut app = build_app_with_config("fix crash github:123 https://other.example\n", cfg);
+        app.open_link_for_current();
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://github.com/webstonehq/tuxedo/issues/123")
+        );
+    }
+
+    #[test]
+    fn open_link_without_github_template_hints_at_config() {
+        let mut app = build_app("fix crash github:123\n");
+        app.open_link_for_current();
+        assert_eq!(app.take_pending_link(), None);
+        assert_eq!(
+            app.flash_active(),
+            Some("add link.github = https://github.com/OWNER/REPO/issues/{} to config.toml")
+        );
+
+        let mut app = build_app("plain task\n");
+        app.open_link_for_current();
+        assert_eq!(app.take_pending_link(), None);
+        assert_eq!(app.flash_active(), Some("no link on this task"));
     }
 
     #[test]
@@ -935,8 +1062,18 @@ mod tests {
     fn test_toggling_week_start() {
         let mut app = build_app("");
         app.toggle_week_start_date();
-        assert_eq!(app.week_start, WeekStart::Monday);
+        assert_eq!(app.prefs.week_start, WeekStart::Monday);
         app.toggle_week_start_date();
-        assert_eq!(app.week_start, WeekStart::Sunday);
+        assert_eq!(app.prefs.week_start, WeekStart::Sunday);
+    }
+
+    #[test]
+    fn week_start_from_config_applies_at_startup() {
+        let cfg = Config {
+            week_start: Some(WeekStart::Monday),
+            ..Config::default()
+        };
+        let app = build_app_with_config("", cfg);
+        assert_eq!(app.prefs.week_start, WeekStart::Monday);
     }
 }

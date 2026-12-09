@@ -1,12 +1,11 @@
-//! Persisted UI preferences, located per the XDG Base Directory Specification.
+//! Persisted configuration, defaulting to
+//! `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`.
 //!
-//! Path: `${XDG_CONFIG_HOME:-$HOME/.config}/tuxedo/config.toml`
-//!
-//! Format: simple `key = value` lines. Lines starting with `#` and blank lines
-//! are ignored. Unknown keys are ignored so older binaries won't choke on
-//! newer files. Load failures fall back to defaults silently; save failures
-//! print to stderr but never panic.
+//! Uses simple `key = value` lines; comments, blank lines and unknown keys are
+//! ignored. Load failures use defaults; save methods return I/O errors.
+//! Explicit-path methods let callers use another destination.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -14,18 +13,60 @@ use std::path::{Path, PathBuf};
 
 use crate::app::WeekStart;
 use crate::app::{Density, Sort};
+use crate::hooks::HookConfig;
+
+/// Archive (done.txt) tags offered by autocomplete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveAutocomplete {
+    /// Every project and context in done.txt.
+    All,
+    /// Only these sigil-prefixed tags (`+proj`, `@ctx`).
+    Tags(Vec<String>),
+}
+
+impl ArchiveAutocomplete {
+    /// `true`/`false` (and the other `parse_bool` spellings) or a
+    /// comma-separated list of `+project` / `@context` tags. Entries without
+    /// a sigil are ignored; an empty list means off.
+    fn parse(v: &str) -> Option<Self> {
+        if let Some(b) = parse_bool(v) {
+            return b.then_some(Self::All);
+        }
+        let tags: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|t| t.len() > 1 && (t.starts_with('+') || t.starts_with('@')))
+            .map(str::to_string)
+            .collect();
+        (!tags.is_empty()).then_some(Self::Tags(tags))
+    }
+
+    /// Whether the archive tag `name` (without sigil) of kind `sigil`
+    /// (`'+'` or `'@'`) should be offered.
+    pub fn includes(&self, sigil: char, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Tags(tags) => tags
+                .iter()
+                .any(|t| t.strip_prefix(sigil).is_some_and(|n| n == name)),
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Config {
+    pub hooks: HookConfig,
     pub theme: Option<String>,
     pub density: Option<Density>,
     pub sort: Option<Sort>,
     pub show_left: Option<bool>,
     pub show_right: Option<bool>,
     pub show_line_num: Option<bool>,
+    pub show_task_count: Option<bool>,
     pub show_status_bar: Option<bool>,
     pub show_done: Option<bool>,
     pub show_future: Option<bool>,
+    pub show_blocked: Option<bool>,
     /// 64-character lowercase-hex token gating the in-TUI capture server.
     /// Persisted across sessions so phone bookmarks survive a relaunch.
     /// Stored on disk; only meaningful for LAN access, but flagged here
@@ -42,7 +83,7 @@ pub struct Config {
     /// body); see `App::save_current_filter_as`.
     pub filters: Vec<(String, String)>,
     /// Directory used by note actions for relative `note:<path>` tokens and
-    /// generated task notes. Serialized as `notes_dir = ~/notes`.
+    /// generated task notes. Serialized as `notes_dir = "~/notes"`.
     pub notes_dir: Option<String>,
     /// Subdirectory under `notes_dir` where generated task notes are
     /// created. Relative only; absolute or `..` values are ignored.
@@ -65,6 +106,10 @@ pub struct Config {
     /// `hide_unknown_keys = true`. On by default; set `false` to render every
     /// token in full.
     pub hide_unknown_keys: Option<bool>,
+    /// Which done.txt projects/contexts feed `+`/`@` autocomplete. `None`
+    /// (the default) offers only todo.txt tags. Serialized as
+    /// `include_in_autocomplete = true` or `= +proj, @ctx`.
+    pub include_in_autocomplete: Option<ArchiveAutocomplete>,
     pub week_start: Option<WeekStart>,
     /// Open the TUI with the My Day view already filtered on: only tasks
     /// whose `myday:` value is today. Session-only once running (`m` / `M`
@@ -76,6 +121,22 @@ pub struct Config {
     /// dialog a single plain text field — `rec:` is typed by hand. Defaults
     /// to `true`. Serialized as `recurrence_builder = false`.
     pub recurrence_builder: Option<bool>,
+    /// URL templates for `Ctrl-O`, as `(key, template)` pairs in file
+    /// order. Serialized one-per-line as `link.<key> = <template>`; a
+    /// `<key>:<value>` tag on a task opens the template with `{}` replaced
+    /// by the value. See `crate::link`.
+    pub link_templates: Vec<(String, String)>,
+    /// Whether the TUI captures the mouse (click to select, wheel to
+    /// scroll, click filters). `false` leaves the terminal's native
+    /// clicking and text selection alone. Defaults to `true`. Serialized as
+    /// `mouse = false`.
+    pub mouse: Option<bool>,
+    /// Priority letters the `p` key cycles through, in order. Parsed as a
+    /// comma-separated list of single A-Z letters, uppercased, duplicates
+    /// dropped so the cycle position stays unambiguous. Empty means unset;
+    /// `Prefs` falls back to `A`, `B`, `C`. Serialized as
+    /// `priorities = A, B, C`.
+    pub priorities: Vec<char>,
 }
 
 impl Config {
@@ -166,16 +227,22 @@ fn parse(s: &str) -> Config {
         };
         let k = k.trim();
         let v = unquote(v.trim());
+        let v: &str = &v;
         match k {
+            "hook.after_mutation" => {
+                c.hooks.after_mutation = (!v.trim().is_empty()).then(|| PathBuf::from(v));
+            }
             "theme" => c.theme = Some(v.to_string()),
             "density" => c.density = v.parse().ok(),
             "sort" => c.sort = v.parse().ok(),
             "show_left" => c.show_left = parse_bool(v),
             "show_right" => c.show_right = parse_bool(v),
             "show_line_num" => c.show_line_num = parse_bool(v),
+            "show_task_count" => c.show_task_count = parse_bool(v),
             "show_status_bar" => c.show_status_bar = parse_bool(v),
             "show_done" => c.show_done = parse_bool(v),
             "show_future" => c.show_future = parse_bool(v),
+            "show_blocked" => c.show_blocked = parse_bool(v),
             // Reject anything that isn't a valid hex token so we don't
             // carry forward a corrupt value that the server would later
             // refuse to compare against.
@@ -199,8 +266,16 @@ fn parse(s: &str) -> Config {
             }
             "hide_unknown_keys" => c.hide_unknown_keys = parse_bool(v),
             "start_in_my_day" => c.start_in_my_day = parse_bool(v),
+            // Same forgiving comma split as `hide_keys`. Anything that is
+            // not a single ASCII letter is dropped rather than failing the
+            // whole file, matching this parser's forward-compatible habit.
+            "priorities" => c.priorities = parse_priorities(v),
             "week_start" => c.week_start = v.parse().ok(),
             "recurrence_builder" => c.recurrence_builder = parse_bool(v),
+            "mouse" => c.mouse = parse_bool(v),
+            "include_in_autocomplete" => {
+                c.include_in_autocomplete = ArchiveAutocomplete::parse(v);
+            }
             // Saved searches: `filter.<name> = <query>`. The name is the
             // (trimmed) text after the `filter.` prefix; the query is the
             // (unquoted) value, which may itself contain `=`. A repeated
@@ -211,10 +286,18 @@ fn parse(s: &str) -> Config {
                 .is_some_and(|n| !n.trim().is_empty()) =>
             {
                 let name = k.strip_prefix("filter.").expect("checked above").trim();
-                match c.filters.iter_mut().find(|(n, _)| n.as_str() == name) {
-                    Some((_, q)) => *q = v.to_string(),
-                    None => c.filters.push((name.to_string(), v.to_string())),
-                }
+                upsert(&mut c.filters, name, v);
+            }
+            // Link templates: `link.<key> = <url with {}>`, same name and
+            // repeat rules as `filter.`. A template without `{}` can't carry
+            // the tag's value, so it's dropped like any other invalid value.
+            _ if k
+                .strip_prefix("link.")
+                .is_some_and(|n| !n.trim().is_empty())
+                && v.contains(crate::link::PLACEHOLDER) =>
+            {
+                let key = k.strip_prefix("link.").expect("checked above").trim();
+                upsert(&mut c.link_templates, key, v);
             }
             _ => {} // forward-compatible: ignore unknowns
         }
@@ -222,17 +305,30 @@ fn parse(s: &str) -> Config {
     c
 }
 
+/// Replace the value for `name` in place, or append a new pair.
+fn upsert(pairs: &mut Vec<(String, String)>, name: &str, value: &str) {
+    match pairs.iter_mut().find(|(n, _)| n.as_str() == name) {
+        Some((_, v)) => *v = value.to_string(),
+        None => pairs.push((name.to_string(), value.to_string())),
+    }
+}
+
+/// String values are written as quoted, escaped TOML basic strings (see
+/// [`quote`]); booleans and numbers stay bare.
 fn serialize(c: &Config) -> String {
     let mut out = String::from("# tuxedo config\n");
     // writeln! against a String is infallible; the unwrap can never fire.
+    if let Some(v) = &c.hooks.after_mutation {
+        let _ = writeln!(out, "hook.after_mutation = {}", quote(&v.to_string_lossy()));
+    }
     if let Some(v) = &c.theme {
-        let _ = writeln!(out, "theme = {v}");
+        let _ = writeln!(out, "theme = {}", quote(v));
     }
     if let Some(v) = c.density {
-        let _ = writeln!(out, "density = {v}");
+        let _ = writeln!(out, "density = {}", quote(&v.to_string()));
     }
     if let Some(v) = c.sort {
-        let _ = writeln!(out, "sort = {v}");
+        let _ = writeln!(out, "sort = {}", quote(&v.to_string()));
     }
     if let Some(v) = c.show_left {
         let _ = writeln!(out, "show_left = {v}");
@@ -243,6 +339,9 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.show_line_num {
         let _ = writeln!(out, "show_line_num = {v}");
     }
+    if let Some(v) = c.show_task_count {
+        let _ = writeln!(out, "show_task_count = {v}");
+    }
     if let Some(v) = c.show_status_bar {
         let _ = writeln!(out, "show_status_bar = {v}");
     }
@@ -252,17 +351,23 @@ fn serialize(c: &Config) -> String {
     if let Some(v) = c.show_future {
         let _ = writeln!(out, "show_future = {v}");
     }
+    if let Some(v) = c.show_blocked {
+        let _ = writeln!(out, "show_blocked = {v}");
+    }
     if let Some(v) = &c.share_token {
-        let _ = writeln!(out, "share_token = {v}");
+        let _ = writeln!(out, "share_token = {}", quote(v));
     }
     if let Some(v) = c.share_port {
         let _ = writeln!(out, "share_port = {v}");
     }
     for (name, query) in &c.filters {
-        let _ = writeln!(out, "filter.{name} = {query}");
+        let _ = writeln!(out, "filter.{name} = {}", quote(query));
+    }
+    for (key, template) in &c.link_templates {
+        let _ = writeln!(out, "link.{key} = {}", quote(template));
     }
     if let Some(v) = &c.notes_dir {
-        let _ = writeln!(out, "notes_dir = {v}");
+        let _ = writeln!(out, "notes_dir = {}", quote(v));
     }
     if let Some(v) = &c.notes_subdir {
         let _ = writeln!(out, "notes_subdir = {v}");
@@ -271,7 +376,11 @@ fn serialize(c: &Config) -> String {
         let _ = writeln!(out, "note_template = {v}");
     }
     if !c.hidden_keys.is_empty() {
-        let _ = writeln!(out, "hide_keys = {}", c.hidden_keys.join(", "));
+        let _ = writeln!(out, "hide_keys = {}", quote(&c.hidden_keys.join(", ")));
+    }
+    if !c.priorities.is_empty() {
+        let joined: Vec<String> = c.priorities.iter().map(char::to_string).collect();
+        let _ = writeln!(out, "priorities = {}", quote(&joined.join(", ")));
     }
     if let Some(v) = c.hide_unknown_keys {
         let _ = writeln!(out, "hide_unknown_keys = {v}");
@@ -280,23 +389,99 @@ fn serialize(c: &Config) -> String {
         let _ = writeln!(out, "start_in_my_day = {v}");
     }
     if let Some(v) = c.week_start {
-        let _ = writeln!(out, "week_start = {v}");
+        let _ = writeln!(out, "week_start = {}", quote(&v.to_string()));
     }
     if let Some(v) = c.recurrence_builder {
         let _ = writeln!(out, "recurrence_builder = {v}");
     }
+    if let Some(v) = c.mouse {
+        let _ = writeln!(out, "mouse = {v}");
+    }
+    match &c.include_in_autocomplete {
+        None => {}
+        Some(ArchiveAutocomplete::All) => {
+            let _ = writeln!(out, "include_in_autocomplete = true");
+        }
+        Some(ArchiveAutocomplete::Tags(tags)) => {
+            let _ = writeln!(out, "include_in_autocomplete = {}", quote(&tags.join(", ")));
+        }
+    }
     out
 }
 
-fn unquote(s: &str) -> &str {
-    let b = s.as_bytes();
-    if b.len() >= 2 && b[0] == b'"' && b[b.len() - 1] == b'"' {
-        &s[1..s.len() - 1]
-    } else {
-        s
+/// Render `s` as a TOML basic string: wrapped in `"`, with `\` and `"`
+/// escaped.
+fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        if matches!(ch, '\\' | '"') {
+            out.push('\\');
+        }
+        out.push(ch);
     }
+    out.push('"');
+    out
 }
 
+/// Accepts `A, B, C` and the TOML-array form `["A", "B", "C"]`.
+fn parse_priorities(v: &str) -> Vec<char> {
+    let v = v.trim();
+    let v = v
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(v);
+    let mut out: Vec<char> = Vec::new();
+    for entry in v.split(',') {
+        let entry = entry.trim();
+        let entry = ['"', '\'']
+            .iter()
+            .find_map(|&q| entry.strip_prefix(q)?.strip_suffix(q))
+            .unwrap_or(entry);
+        let mut chars = entry.chars();
+        let (Some(ch), None) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        if !ch.is_ascii_alphabetic() {
+            continue;
+        }
+        let ch = ch.to_ascii_uppercase();
+        if !out.contains(&ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Strip surrounding `"` and undo [`quote`]'s `\\` / `\"` escapes.
+/// Unquoted values (older configs) are returned verbatim, so a bare
+/// `C:\notes` keeps its backslash. Other escapes inside quotes are kept
+/// as-is.
+fn unquote(s: &str) -> Cow<'_, str> {
+    let b = s.as_bytes();
+    if !(b.len() >= 2 && b[0] == b'"' && b[b.len() - 1] == b'"') {
+        return Cow::Borrowed(s);
+    }
+    let inner = &s[1..s.len() - 1];
+    if !inner.contains('\\') {
+        return Cow::Borrowed(inner);
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && matches!(chars.peek(), Some('\\' | '"')) {
+            out.push(chars.next().expect("peeked"));
+        } else {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Parse a string "boolean" into an actual boolean
+/// **"true"|"on"|"yes"|"1"** => `true`
+/// **"false"|"off"|"no"|"0"** => `false`
+/// else => None
 fn parse_bool(s: &str) -> Option<bool> {
     match s {
         "true" | "on" | "yes" | "1" => Some(true),
@@ -310,17 +495,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mouse_key_parses_and_defaults_to_capture_on() {
+        assert_eq!(parse("mouse = false\n").mouse, Some(false));
+        assert_eq!(parse("").mouse, None);
+        assert!(crate::app::Prefs::from_config(Config::default()).mouse);
+        assert!(!crate::app::Prefs::from_config(parse("mouse = false\n")).mouse);
+    }
+
+    #[test]
     fn round_trips() {
         let c = Config {
+            hooks: HookConfig {
+                after_mutation: Some("/opt/tuxedo/hooks/mutation".into()),
+            },
             theme: Some("Nord".into()),
             density: Some(Density::Cozy),
             sort: Some(Sort::Due),
             show_left: Some(false),
             show_right: Some(true),
             show_line_num: Some(false),
+            show_task_count: Some(true),
             show_status_bar: Some(true),
             show_done: Some(true),
             show_future: Some(true),
+            show_blocked: Some(true),
             share_token: Some("a".repeat(64)),
             share_port: Some(18080),
             filters: vec![
@@ -333,8 +531,15 @@ mod tests {
             hidden_keys: vec!["uid".into(), "sync".into()],
             hide_unknown_keys: Some(true),
             start_in_my_day: Some(true),
+            include_in_autocomplete: Some(ArchiveAutocomplete::Tags(vec![
+                "+proj".into(),
+                "@ctx".into(),
+            ])),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            link_templates: vec![("github".into(), "https://github.com/o/r/issues/{}".into())],
+            mouse: Some(false),
+            priorities: vec!['A', 'C', 'E'],
         };
 
         let s = serialize(&c);
@@ -356,6 +561,57 @@ mod tests {
         let s = serialize(&Config::default());
         assert!(!s.contains("notes_subdir"));
         assert!(!s.contains("note_template"));
+    }
+
+    #[test]
+    fn include_in_autocomplete_parses_bool_and_tag_list() {
+        assert_eq!(parse("").include_in_autocomplete, None);
+        assert_eq!(
+            parse("include_in_autocomplete = false").include_in_autocomplete,
+            None
+        );
+        assert_eq!(
+            parse("include_in_autocomplete = true").include_in_autocomplete,
+            Some(ArchiveAutocomplete::All)
+        );
+        // Bare words without a sigil are dropped.
+        assert_eq!(
+            parse("include_in_autocomplete = +work , @home, misc").include_in_autocomplete,
+            Some(ArchiveAutocomplete::Tags(vec![
+                "+work".into(),
+                "@home".into()
+            ]))
+        );
+        assert_eq!(
+            parse("include_in_autocomplete = misc").include_in_autocomplete,
+            None
+        );
+    }
+
+    #[test]
+    fn priorities_normalize_case_and_drop_duplicates() {
+        let c = parse("priorities = a, B, a, c\n");
+        assert_eq!(c.priorities, vec!['A', 'B', 'C']);
+    }
+
+    #[test]
+    fn priorities_drop_invalid_entries() {
+        let c = parse("priorities = A, , AB, 3, !, z\n");
+        assert_eq!(c.priorities, vec!['A', 'Z']);
+    }
+
+    #[test]
+    fn priorities_accept_bracketed_quoted_list() {
+        let c = parse("priorities = [\"A\", \"c\", 'E']\n");
+        assert_eq!(c.priorities, vec!['A', 'C', 'E']);
+        let c = parse("priorities = [A, B]\n");
+        assert_eq!(c.priorities, vec!['A', 'B']);
+    }
+
+    #[test]
+    fn priorities_empty_value_yields_empty_vec() {
+        let c = parse("priorities =\n");
+        assert!(c.priorities.is_empty());
     }
 
     #[test]
@@ -415,6 +671,30 @@ mod tests {
     }
 
     #[test]
+    fn link_templates_parsed() {
+        // Values may contain `=` and `#`; a template without `{}` can't
+        // place the tag's value, so it's dropped.
+        let s = "link.github = https://github.com/o/r/issues/{}\n\
+                 link. jira  = \"https://x.atlassian.net/browse/{}?a=b#c\"\n\
+                 link.static = https://example.com\n\
+                 link. = https://e/{}\n";
+        let c = parse(s);
+        assert_eq!(
+            c.link_templates,
+            vec![
+                (
+                    "github".to_string(),
+                    "https://github.com/o/r/issues/{}".to_string()
+                ),
+                (
+                    "jira".to_string(),
+                    "https://x.atlassian.net/browse/{}?a=b#c".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn hide_keys_parsed_trimmed_and_round_trips() {
         // Comma-separated, surrounding whitespace trimmed, empty entries
         // dropped (trailing comma / double comma from a hand-edited file).
@@ -458,6 +738,56 @@ mod tests {
         let s = format!("share_token = {}\n", "F".repeat(64));
         let c = parse(&s);
         assert_eq!(c.share_token.as_deref(), Some("f".repeat(64).as_str()));
+    }
+
+    #[test]
+    fn serialize_emits_quoted_strings() {
+        let c = Config {
+            theme: Some("Dawn".into()),
+            filters: vec![("p".into(), "say \"hi\"".into())],
+            notes_dir: Some("C:\\notes".into()),
+            hidden_keys: vec!["uid".into(), "sync".into()],
+            show_left: Some(true),
+            link_templates: vec![("gh".into(), "https://h/{}?q=\"x\"".into())],
+            ..Config::default()
+        };
+        let out = serialize(&c);
+        assert!(out.contains("theme = \"Dawn\"\n"), "{out}");
+        assert!(out.contains("filter.p = \"say \\\"hi\\\"\"\n"), "{out}");
+        assert!(out.contains("notes_dir = \"C:\\\\notes\"\n"), "{out}");
+        assert!(out.contains("hide_keys = \"uid, sync\"\n"), "{out}");
+        assert!(out.contains("show_left = true\n"), "{out}");
+        assert!(
+            out.contains("link.gh = \"https://h/{}?q=\\\"x\\\"\"\n"),
+            "{out}"
+        );
+        assert_eq!(parse(&out).link_templates, c.link_templates);
+    }
+
+    #[test]
+    fn quoted_values_round_trip() {
+        for v in ["say \"hi\"", "\"exact\"", "C:\\notes", "a\\\"b"] {
+            let c = Config {
+                filters: vec![("f".into(), v.into())],
+                notes_dir: Some(v.into()),
+                ..Config::default()
+            };
+            let back = parse(&serialize(&c));
+            assert_eq!(back.filters, vec![("f".to_string(), v.to_string())]);
+            assert_eq!(back.notes_dir.as_deref(), Some(v));
+        }
+    }
+
+    #[test]
+    fn unquoted_backslashes_kept_verbatim() {
+        let c = parse("notes_dir = C:\\notes\nfilter.x = a\\\"b\n");
+        assert_eq!(c.notes_dir.as_deref(), Some("C:\\notes"));
+        assert_eq!(c.filters[0].1, "a\\\"b");
+        // Unknown escapes inside quotes are left alone too.
+        assert_eq!(
+            parse("notes_dir = \"C:\\notes\"\n").notes_dir.as_deref(),
+            Some("C:\\notes")
+        );
     }
 
     #[test]
@@ -507,15 +837,20 @@ mod tests {
         assert!(path.ends_with("tuxedo/config.toml"));
 
         let written = Config {
+            hooks: HookConfig {
+                after_mutation: Some("/tmp/tuxedo-all-hook".into()),
+            },
             theme: Some("Dawn".into()),
             density: Some(Density::Compact),
             sort: Some(Sort::File),
             show_left: Some(false),
             show_right: Some(false),
             show_line_num: Some(true),
+            show_task_count: Some(false),
             show_status_bar: Some(false),
             show_done: Some(true),
             show_future: Some(false),
+            show_blocked: Some(false),
             share_token: None,
             share_port: None,
             filters: vec![("errand".into(), "@errand".into())],
@@ -525,8 +860,12 @@ mod tests {
             hidden_keys: vec!["uid".into()],
             hide_unknown_keys: Some(true),
             start_in_my_day: Some(true),
+            include_in_autocomplete: Some(ArchiveAutocomplete::All),
             week_start: Some(WeekStart::Sunday),
             recurrence_builder: Some(false),
+            link_templates: vec![("jira".into(), "https://x.atlassian.net/browse/{}".into())],
+            mouse: Some(false),
+            priorities: vec!['A', 'C', 'E'],
         };
         written.save_to(&path).expect("save should succeed");
         assert!(path.exists());
@@ -575,7 +914,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(&target).expect("read target"),
-            "# tuxedo config\ntheme = Muted Slate\n"
+            "# tuxedo config\ntheme = \"Muted Slate\"\n"
         );
         assert_eq!(
             Config::load_from(&link).theme.as_deref(),
@@ -601,5 +940,13 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn empty_hook_path_is_disabled() {
+        assert_eq!(
+            parse("hook.after_mutation = \"\"\n").hooks.after_mutation,
+            None
+        );
     }
 }

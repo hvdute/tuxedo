@@ -7,30 +7,30 @@ expression: buffer_to_text(&buf)
  PROJ│  NAVIGATION                                  VIEW                                      │     
    +w│    j / k  (↓ / ↑)    next / previous task      /                 fuzzy search          │     
    +h│    gg / G            first / last task         fp / fc           filter project/context│     
-   +f│    Ctrl-d / Ctrl-u   page down / up            ff / fs           saved filter pick/save│     
-   +h│                                                S                 cycle sort            │     
-   +l│  EDITING                                       v                 multi-select, c/+ tags│     
-   +p│    n                 new task                  l                 list view             │     
-   +t│    e / i / E         dialog / editor           a                 archive view · filter │     
-     │    r                 reschedule task           A                 archive completed     │rd   
- CONT│    x / X             complete / mark failed    H                 show done in list     │     
-   @e│    dd                delete task               F                 show future in list   │     
-   @h│    p                 cycle priority A→B→C→·    m                 add/remove from my day│     
-   @l│    J / K             move task down / up       M                 show only my day      │     
-   @p│    c                 add/remove context        [ / ]             toggle filter / detail│     
-     │    +                 add project               T                 theme picker          │     
+   +f│    5j / 5k / 5G      count: move 5 / to #5     ff / fs           saved filter pick/save│     
+   +h│    Ctrl-d / Ctrl-u   page down / up            S                 cycle sort            │     
+   +l│                                                v                 multi-select, c/+ tags│     
+   +p│  EDITING                                       l                 list view             │     
+   +t│    n                 new task                  a                 archive view · filter │     
+     │    e / i / E         dialog / editor           A                 archive completed     │rd   
+ CONT│    r                 reschedule task           H                 show done in list     │     
+   @e│    x / X             complete / mark failed    F                 show future in list   │     
+   @h│    dd                delete task               m                 add/remove from my day│     
+   @l│    p                 cycle priority A→B→C→·    M                 show only my day      │     
+   @p│    J / K             move task down / up       B                 show blocked in list  │     
+     │    c                 add/remove context        [ / ]             toggle filter / detail│     
+     │    + / #             add project / issue       T                 theme picker          │     
      │    yy / yb           copy line / body          D                 cycle density         │     
      │    u                 undo                      L                 toggle line numbers   │     
      │                                                                                        │     
      │  RECURRENCE (rec:)                           SYSTEM                                    │     
      │    j / k / Tab       next / prev field         : / Ctrl-P        command palette       │     
      │    h / l / + / -     change value              s                 share capture QR      │     
-     │    Enter / Esc       save / cancel             ? / ,             help / settings       │     
+     │    Enter / Esc       save / cancel             Ctrl-O            open URL / link: tag  │     
+     │                                                ? / ,             help / settings       │     
      │                                                q / Ctrl-c        quit                  │     
      │────────────────────────────────────────────────────────────────────────────────────────│     
      │  FORMAT                                                                                │     
-     │    (A)               priority A-Z              due:YYYY-MM-DD    due date (+1w = range)│     
-     │    YYYY-MM-DD        creation / done date      rec:Nu            recur (u in d/w/m/y/b)│     
      └────────────────────────────────────────────────────────────────────────────────────────┘     
                                                                                                     
  HELP   ? close help                                         15 open · 2026-05-06 · tuxedo 2026.8.1

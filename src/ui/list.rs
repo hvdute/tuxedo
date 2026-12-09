@@ -35,7 +35,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         },
     );
 
+    app.view_body_rect[View::List.idx()].set(body_area);
+
     if app.tasks().is_empty() {
+        app.view_row_index[View::List.idx()].replace(Vec::new());
         // The welcome overlay covers the same ground on first run; drawing the
         // empty-state card underneath stacks two boxes on top of each other.
         if app.mode != Mode::Welcome {
@@ -56,6 +59,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let groups = app.visible_groups();
     let mut lines: Vec<Line> = Vec::new();
     let mut cursor_line: Option<usize> = None;
+    let mut row_index: Vec<(usize, usize)> = Vec::new();
 
     if visible.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -76,11 +80,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 if !lines.is_empty() {
                     push_blanks(&mut lines, blank);
                 }
-                lines.push(group_header(theme, gk, counts.lookup(gk)));
+                lines.push(group_header(theme, gk, counts.lookup(gk), app));
                 last_group = Some(gk);
             }
 
             let task = &app.tasks()[abs];
+            let blocked = app.visible_blocked()[i];
             let opts = task_row::RowOpts {
                 idx_label: i,
                 cursor: i == app.cursor && app.mode != Mode::Help && app.mode != Mode::Settings,
@@ -92,10 +97,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 today: app.today(),
                 hidden_keys: &app.prefs.hidden_keys,
                 hide_unknown_keys: app.prefs.hide_unknown_keys,
+                blocked,
             };
             if i == app.cursor {
                 cursor_line = Some(lines.len());
             }
+            row_index.push((lines.len(), i));
             lines.push(task_row::build_line(task, opts, theme));
             if matches!(gk, GroupKey::None) && i != last {
                 for _ in 0..blank {
@@ -113,6 +120,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         lines.len(),
     );
     scroll_cell.set(scroll);
+    app.view_row_index[View::List.idx()].replace(row_index);
 
     let para = Paragraph::new(lines)
         .style(Style::default().bg(theme.bg).fg(theme.fg))
@@ -164,7 +172,7 @@ fn group_count_key(gk: &GroupKey) -> String {
     }
 }
 
-fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize) -> Line<'a> {
+fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize, app: &App) -> Line<'a> {
     let (label, color) = match gk {
         GroupKey::ListPriority(Some(c)) => (format!("PRIORITY {c}"), theme.priority_color(*c)),
         GroupKey::ListPriority(None) => ("NO PRIORITY".to_string(), theme.dim),
@@ -174,12 +182,18 @@ fn group_header<'a>(theme: &Theme, gk: &GroupKey, count: usize) -> Line<'a> {
         GroupKey::None => (String::new(), theme.fg),
     };
 
-    let char_count = count.to_string().len() + label.len();
+    let show_task_count = app.prefs.layout.task_count;
+    let mut char_count = label.len();
+    let mut task_count: Span = Span::raw("   ");
+    if show_task_count {
+        char_count += count.to_string().len();
+        task_count = Span::styled(format!("({})", count), Style::default().fg(theme.dim));
+    }
     let divider_length = 80 - char_count;
 
     Line::from(vec![
         Span::raw(" "),
-        Span::styled(format!("({})", count), Style::default().fg(theme.dim)),
+        task_count,
         Span::raw("  "),
         Span::styled(
             label,

@@ -1,6 +1,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::link;
 use crate::search::subseq_match_ci;
 use crate::theme::Theme;
 use crate::todo::{KNOWN_KEYS, Task, body_after_priority, is_tag_shaped_kv};
@@ -22,6 +23,8 @@ pub struct RowOpts<'a> {
     /// When true, omit `key:value` tokens whose key is not a tuxedo
     /// extension (`due`, `rec`, `t`, `note`). Display-only.
     pub hide_unknown_keys: bool,
+    /// True when an undone task carries a `p:` pointing at this task's `id:`.
+    pub blocked: bool,
 }
 
 pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<'a> {
@@ -57,7 +60,7 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     let glyph_color = if task.done && !opts.cursor {
         theme.done
     } else {
-        theme.accent
+        theme.list_cursor_marker()
     };
     let mut glyph_style = Style::default().fg(glyph_color);
     if opts.cursor {
@@ -144,7 +147,11 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
     } else {
         Style::default()
     };
-    Line::from(spans).style(line_style)
+    Line::from(spans).style(line_style.add_modifier(if opts.blocked {
+        Modifier::DIM
+    } else {
+        Modifier::empty()
+    }))
 }
 
 fn push_token_spans<'a>(
@@ -170,7 +177,7 @@ fn push_token_spans<'a>(
     // URLs are picked off before the generic key:value branch — `http:` would
     // otherwise classify as a lowercase key and steal the underline + accent
     // styling that doubles as the OSC 8 hyperlink marker (see `ui::hyperlinks`).
-    if is_url_token(token) {
+    if link::is_url(token) {
         spans.push(Span::styled(token, url_token_style(task.done, theme)));
         return;
     }
@@ -411,6 +418,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             hide_unknown_keys: false,
+            blocked: false,
         };
         // Build must not panic; we don't assert on the rendered spans.
         let _ = build_line(&task, opts, &MUTED);
@@ -433,6 +441,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             hide_unknown_keys: false,
+            blocked: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let highlight_bg = MUTED.matched;
@@ -462,6 +471,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: hidden,
             hide_unknown_keys,
+            blocked: false,
         };
         let line = build_line(&task, opts, &MUTED);
         line.spans
@@ -539,6 +549,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             hide_unknown_keys: false,
+            blocked: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -571,6 +582,7 @@ mod tests {
             today: "2026-05-06",
             hidden_keys: &[],
             hide_unknown_keys: false,
+            blocked: false,
         };
         let line = build_line(&task, opts, &MUTED);
         let url_span = line
@@ -685,5 +697,28 @@ mod tests {
             "Call dentist",
         );
         assert_eq!(body_text("Call UID:a dentist", &[], true), "Call dentist");
+    }
+
+    #[test]
+    fn blocked_row_is_dimmed() {
+        let task = parse_line("Blocked task +project").unwrap();
+        let opts = RowOpts {
+            idx_label: 0,
+            cursor: false,
+            multi_mode: false,
+            multi_checked: false,
+            selected: false,
+            show_line_num: false,
+            match_term: None,
+            today: "2026-05-06",
+            hidden_keys: &[],
+            hide_unknown_keys: false,
+            blocked: true,
+        };
+        let line = build_line(&task, opts, &MUTED);
+        assert!(
+            line.style.add_modifier.contains(Modifier::DIM),
+            "blocked row line style must carry DIM"
+        );
     }
 }

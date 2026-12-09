@@ -38,6 +38,11 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::EditTaskInEditor,
     },
     PaletteEntry {
+        label: "edit task line in $EDITOR (one line)",
+        keys: "",
+        action: Action::LaunchEditor,
+    },
+    PaletteEntry {
         label: "toggle complete",
         keys: "x",
         action: Action::ToggleComplete,
@@ -208,6 +213,11 @@ pub const ENTRIES: &[PaletteEntry] = &[
         action: Action::ToggleMyDayFilter,
     },
     PaletteEntry {
+        label: "show blocked in list",
+        keys: "B",
+        action: Action::ToggleShowBlocked,
+    },
+    PaletteEntry {
         label: "toggle filter pane",
         keys: "[",
         action: Action::ToggleLeftPane,
@@ -276,6 +286,16 @@ pub const ENTRIES: &[PaletteEntry] = &[
         label: "Change week start",
         keys: "W",
         action: Action::ChangeWeekStart,
+    },
+    PaletteEntry {
+        label: "Open task link",
+        keys: "Ctrl-O",
+        action: Action::OpenLink,
+    },
+    PaletteEntry {
+        label: "Add GitHub issue to task",
+        keys: "#",
+        action: Action::BeginPromptGithub,
     },
 ];
 
@@ -577,6 +597,7 @@ mod tests {
             Action::ToggleShowFuture,
             Action::ToggleMyDay,
             Action::ToggleMyDayFilter,
+            Action::ToggleShowBlocked,
             Action::CopyLine,
             Action::CopyBody,
             Action::EscapeStack,

@@ -48,6 +48,8 @@ pub enum Mode {
     /// target and no `./todo.txt` exists. `c` creates `./todo.txt`, `s`
     /// opens the bundled sample, `q`/`Esc` quits without creating anything.
     Welcome,
+    /// `#` prompt: GitHub issue number to append as `github:<n>`.
+    PromptGithub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +67,15 @@ impl View {
             View::Archive => 1,
         }
     }
+}
+
+/// A project or context a mouse click landed on, in the sidebar's filter
+/// list or the detail pane's `+project`/`@context` tokens. Both surfaces
+/// resolve a click to one of these and hand it to the same toggle logic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterTarget {
+    Project(String),
+    Context(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
