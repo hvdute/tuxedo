@@ -86,6 +86,9 @@ pub enum FilterTarget {
     Project(String),
     Context(String),
     Status(String),
+    /// The synthetic MY DAY sidebar row: toggles the `myday:`-equals-today
+    /// view filter, not a literal context filter.
+    MyDay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

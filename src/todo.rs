@@ -230,9 +230,10 @@ fn collect_tokens(s: &str, sigil: char) -> Vec<String> {
 /// `key:value` extension keys tuxedo understands. Used only to whitelist row
 /// rendering under `hide_unknown_keys`; parsing stays independent.
 ///
-/// `myday` is deliberately absent: it is bookkeeping, and the `@today` context
-/// that `m` stamps alongside it already says the same thing in the row. It is
-/// still parsed (`Task::myday`) and still listed in the detail pane.
+/// `myday` is deliberately absent: it is bookkeeping, hidden in rows; the
+/// MY DAY sidebar section and the `M` view report membership instead. It is
+/// still parsed (`Task::myday`) and still listed in the detail pane. A legacy
+/// `@today` context on an untouched line renders as an ordinary context.
 pub const KNOWN_KEYS: &[&str] = &["due", "rec", "t", "note"];
 
 /// True when `k`/`v` look like a todo.txt `key:value` extension tag rather than

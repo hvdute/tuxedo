@@ -18,8 +18,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let mut contexts = app.view_tag_counts(|t| &t.contexts);
     // Fork: failure is recorded on completion, so the live tally drops
     // `@failed` the instant `X` writes it; fold the done-inclusive row in.
-    // My Day membership is a `myday:` value, not a `@today` tag, so inject
-    // the `@today` row too (list view only — the archive ignores My Day).
+    // My Day membership is a `myday:` value, not a `@today` tag: the MY DAY
+    // section below counts rows by `myday:` directly (list view only — the
+    // archive ignores My Day).
     let archive = app.view() == View::Archive;
     filter::ensure_failed_row(
         if archive {
@@ -111,7 +112,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 }
                 lines.push(line_pad(theme, vec![Span::raw(" ")]));
                 lines.push(heading(theme, " MY DAY", theme.accent));
-                row_index.push((lines.len(), FilterTarget::Context("today".to_string())));
+                row_index.push((lines.len(), FilterTarget::MyDay));
                 lines.push(filter_row(
                     theme,
                     "@",
@@ -185,8 +186,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// True when a context row renders as selected: it is the explicit `@context`
-/// filter, or it is `@today` while the My Day view is on. My Day is a view of
-/// `@today`, so the sidebar shows it selected instead of a separate banner.
+/// filter, or it is a legacy `@today` while the My Day view is on (that row
+/// is skipped in favour of the MY DAY section then, so this is belt-and-braces).
 fn context_is_active(filter: &Filter, name: &str) -> bool {
     filter.contexts.iter().any(|c| c == name) || (filter.my_day && name == "today")
 }

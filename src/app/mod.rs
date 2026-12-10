@@ -853,6 +853,10 @@ impl App {
             FilterTarget::Project(name) => (&mut self.filter.projects, name),
             FilterTarget::Context(name) => (&mut self.filter.contexts, name),
             FilterTarget::Status(name) => (&mut self.filter.statuses, name),
+            FilterTarget::MyDay => {
+                self.toggle_my_day_filter();
+                return;
+            }
         };
         match selected.iter().position(|n| *n == name) {
             Some(i) => {

@@ -446,7 +446,7 @@ mod hook_tests {
         // creation date).
         assert_eq!(
             std::fs::read_to_string(dir.join("stdin")).unwrap(),
-            "2026-05-06 c @today myday:2026-05-06\na lock:yes\nb\nb\na lock:yes\n"
+            "2026-05-06 c myday:2026-05-06\na lock:yes\nb\nb\na lock:yes\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

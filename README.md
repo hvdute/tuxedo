@@ -742,32 +742,34 @@ line changed, one undo step:
 
 ```
 before   (B) 2026-11-05 Practice sidecar pattern +homelab
-after    (B) 2026-11-05 Practice sidecar pattern +homelab @today myday:2026-11-16
+after    (B) 2026-11-05 Practice sidecar pattern +homelab myday:2026-11-16
 ```
 
-Two tokens, two jobs:
+One token, one job:
 
 - `myday:YYYY-MM-DD` — the membership marker, and the source of truth. A task
   belongs to *today's* My Day only while this value equals today, so a task
-  carried over from an earlier day is not silently still on the list.
-- `@today` — human-readable, greppable, and visible to other todo.txt tools.
+  carried over from an earlier day is not silently still on the list. The
+  stale stamp stays on the line (hidden from rows) until the task is added
+  again, at which point the value is rewritten in place.
 
 A task can only be on one My Day: stamping a task that already carries an older
 `myday:` **overwrites the value in place** rather than adding a second token
 (`find_kv` is first-wins, so duplicates would be ambiguous). Pressing `m` again
-removes both the `myday:` token and the `@today` context, leaving the line
-byte-identical to before — that also means a manual `@today` you added yourself
-is stripped on toggle-off.
+removes the `myday:` token, leaving the line byte-identical to before. Lines
+stamped by older versions also carry a legacy `@today` context; it is stripped
+when the task is removed from My Day or re-added, and never grants membership
+on its own.
 
 New tasks are already on today's list. The `n` prompt, its natural-language
-rewrite and `tuxedo add` stamp the same `@today myday:<today>` pair on the line
+rewrite and `tuxedo add` stamp the same `myday:<today>` marker on the line
 they create, so a task typed today shows up under `M` without a second press.
 A line typed with an explicit `myday:` keeps that date. The add and the stamp
 are one undo step.
 
 `M` filters the list to today's stamped tasks; `M` again clears it. While it
-is on, the filter sidebar shows `@today` as selected (inserted even when no
-task carries the context yet), so the active view is visible at a glance
+is on, the filter sidebar's MY DAY section shows its row as selected (shown
+even when no task is stamped yet), so the active view is visible at a glance
 without a separate banner; the header adds `filter:MY DAY` when there is
 room. Like `fp` / `fc`, it is session state and is not written to config.
 
@@ -1629,7 +1631,8 @@ characters just aren't drawn.
 Rows are also filtered automatically: any `key:value` token whose key is not
 one of the extensions tuxedo understands — `due`, `rec`, `t`, `note` — is
 dropped, so task lines read as todo.txt. That includes `myday:`, which is
-bookkeeping the `@today` context already conveys. To render every token in
+bookkeeping; the MY DAY sidebar section and the `M` view report membership
+instead. To render every token in
 full, turn it off:
 
 ```toml

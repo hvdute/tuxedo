@@ -138,11 +138,7 @@ fn za_folds_and_unfolds_subtasks_from_parent_or_child() {
     app.add_from_draft();
     assert_eq!(
         raws(&app),
-        [
-            "ship id:1",
-            "other",
-            "2026-05-06 new @today myday:2026-05-06"
-        ]
+        ["ship id:1", "other", "2026-05-06 new myday:2026-05-06"]
     );
 
     app.cursor = 0;

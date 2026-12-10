@@ -3074,14 +3074,11 @@ mod tests {
         apply_action(&mut app, Action::ToggleMyDay);
         assert_eq!(
             task_lines(&app),
-            [
-                "Practice sidecar +homelab @today myday:2026-05-06",
-                "other task"
-            ]
+            ["Practice sidecar +homelab myday:2026-05-06", "other task"]
         );
         assert_eq!(app.flash_active(), Some("my day: added"));
 
-        // Second press removes both tokens, returning the line to its original
+        // Second press removes the token, returning the line to its original
         // shape — `m` must be a true toggle.
         apply_action(&mut app, Action::ToggleMyDay);
         assert_eq!(task_lines(&app)[0], "Practice sidecar +homelab");

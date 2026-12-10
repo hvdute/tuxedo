@@ -145,7 +145,7 @@ fn before_hook_veto_blocks_create_delete_and_complete() {
         let stdin = std::fs::read_to_string(dir.join("stdin")).expect("hook ran");
         if event == "create" {
             // Fork: new tasks are stamped for My Day before the hook runs.
-            assert!(stdin.contains("new lock:yes @today myday:"), "{stdin:?}");
+            assert!(stdin.contains("new lock:yes myday:"), "{stdin:?}");
         } else {
             assert!(stdin.ends_with("a lock:yes\n"), "{stdin:?}");
         }

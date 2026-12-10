@@ -95,6 +95,12 @@ new upstream systems, with behaviour changes called out under Changed.
 - Mark-failed now runs the `before_mutation` hook and `updated:` stamping
   like other completions, and new tasks are stamped for My Day *before*
   the create hook sees the line.
+- **My Day is a single token**: `m`, new tasks, and `tuxedo add` now stamp
+  only `myday:<today>`; the mirror `@today` context is no longer written
+  (it never granted membership — the `myday:` value is the source of
+  truth). Untouched legacy lines keep their `@today`; re-adding or removing
+  a task strips it. The MY DAY sidebar row now toggles the My Day filter
+  instead of filtering on a literal `@today` context.
 
 ### Fixed
 

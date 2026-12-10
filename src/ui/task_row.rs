@@ -900,8 +900,8 @@ mod tests {
 
     #[test]
     fn myday_is_hidden_but_its_context_is_not() {
-        // `myday:` is bookkeeping, not row content: `m` also stamps `@today`,
-        // which is what the row communicates.
+        // `myday:` is bookkeeping, not row content. A legacy `@today`
+        // context on an untouched line still renders as a context.
         assert_eq!(
             body_text("Practice sidecar @today myday:2026-11-16", &[], true),
             "Practice sidecar @today",

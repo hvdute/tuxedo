@@ -7,6 +7,15 @@ tasks in My Day automatically`); its citations are at that commit. `today` = cac
 defaults: `show_done=false`, `show_future=false`, `sort=priority`,
 `hide_unknown_keys=true` (`src/app/prefs.rs:66-76`).
 
+> **Addendum (myday-only simplification):** `set_my_day`/`seed_my_day` no
+> longer stamp the `@today` mirror context — `myday:<today>` is the sole
+> marker written (`src/core/mutations.rs`). `set_my_day` strips a legacy
+> `@today` on rewrite; `clear_my_day` still removes both. §4 and the §7
+> vectors describe the pre-simplification pair shape: read `@today myday:X`
+> in expected outputs for SET/ADD operations as `myday:X`. Membership,
+> daily reset (value compared to today), and stale-stamp retention are
+> unchanged.
+
 ## 1. DATA MODEL
 
 ### 1.1 Parse order (`src/todo.rs:66-119`)

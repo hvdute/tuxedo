@@ -378,28 +378,20 @@ impl Store {
         }
     }
 
-    /// Put a brand-new task in today's My Day, the same shape `m` writes on an
-    /// existing task: `@today` plus `myday:<today>`. A line that already
-    /// carries a `myday:` value keeps it — the caller chose that day, or an
-    /// earlier `m` stamped it — and only today's value gets the mirror.
+    /// Put a brand-new task in today's My Day, the same shape `m` writes on
+    /// an existing task: the sole marker `myday:<today>`. A line that
+    /// already carries a `myday:` value keeps it — the caller chose that
+    /// day, or an earlier `m` stamped it.
     fn seed_my_day(&self, task: &mut Task) {
-        match task.myday.as_deref() {
-            Some(stamp) => {
-                if stamp == self.today {
-                    let _ = task.add_context("today");
-                }
-            }
-            None => {
-                // Only an ISO date is a valid stamp; a bad `today` (tests) is
-                // left alone rather than written to the file.
-                if chrono::NaiveDate::parse_from_str(&self.today, "%Y-%m-%d").is_err() {
-                    return;
-                }
-                let _ = task
-                    .add_context("today")
-                    .and_then(|_| task.set_kv("myday", &self.today));
-            }
+        if task.myday.is_some() {
+            return;
         }
+        // Only an ISO date is a valid stamp; a bad `today` (tests) is
+        // left alone rather than written to the file.
+        if chrono::NaiveDate::parse_from_str(&self.today, "%Y-%m-%d").is_err() {
+            return;
+        }
+        let _ = task.set_kv("myday", &self.today);
     }
 
     /// Stamp a brand-new task with the configured `default_status`
@@ -526,10 +518,12 @@ impl Store {
         }
     }
 
-    /// Put `abs` in today's My Day: stamp `@today` and `myday:<today>`.
-    /// An existing `myday:` value is overwritten rather than duplicated —
-    /// a task belongs to exactly one day, and `find_kv` is first-wins, so a
-    /// second token would silently shadow the newer one.
+    /// Put `abs` in today's My Day: stamp the sole marker `myday:<today>`.
+    /// An existing `myday:` value is overwritten in place rather than
+    /// duplicated — a task belongs to exactly one day, and `find_kv` is
+    /// first-wins, so a second token would silently shadow the newer one.
+    /// A legacy `@today` context is stripped on this rewrite; untouched
+    /// lines keep whatever they carry.
     pub fn set_my_day(&mut self, abs: usize, today: &str) -> TagOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
@@ -541,7 +535,7 @@ impl Store {
         let mut task = self.tasks[abs].clone();
         let before = task.raw.clone();
         if let Err(e) = task
-            .add_context("today")
+            .remove_context("today")
             .and_then(|_| task.set_kv("myday", today))
         {
             return match e {
@@ -567,8 +561,9 @@ impl Store {
         }
     }
 
-    /// Take `abs` out of My Day: drop every `myday:` token and the `@today`
-    /// context, so toggling twice returns the line to its original shape.
+    /// Take `abs` out of My Day: drop every `myday:` token and any legacy
+    /// `@today` context, so toggling twice returns the line to its original
+    /// shape.
     pub fn clear_my_day(&mut self, abs: usize) -> TagOutcome {
         match self.reconcile() {
             Reconcile::Unchanged => {}
@@ -1280,16 +1275,16 @@ mod tests {
     }
 
     #[test]
-    fn set_my_day_stamps_context_and_date() {
+    fn set_my_day_stamps_date_only() {
         let mut store = build_store("Practice sidecar +homelab\n");
         assert!(matches!(
             store.set_my_day(0, "2026-05-06"),
             TagOutcome::Added { .. }
         ));
         let raw = &store.tasks()[0].raw;
-        assert_eq!(raw, "Practice sidecar +homelab @today myday:2026-05-06");
+        assert_eq!(raw, "Practice sidecar +homelab myday:2026-05-06");
         assert_eq!(store.tasks()[0].myday.as_deref(), Some("2026-05-06"));
-        assert!(store.tasks()[0].contexts.iter().any(|c| c == "today"));
+        assert!(!store.tasks()[0].contexts.iter().any(|c| c == "today"));
     }
 
     #[test]
@@ -1299,14 +1294,15 @@ mod tests {
             store.set_my_day(0, "2026-05-06"),
             TagOutcome::Added { .. }
         ));
-        // One token, new value, same position; the stale context isn't doubled.
-        assert_eq!(store.tasks()[0].raw, "Carried over myday:2026-05-06 @today");
+        // One token, new value, same position; the legacy `@today` context
+        // is stripped on the rewrite.
+        assert_eq!(store.tasks()[0].raw, "Carried over myday:2026-05-06");
         assert_eq!(store.tasks()[0].myday.as_deref(), Some("2026-05-06"));
     }
 
     #[test]
     fn set_my_day_is_a_no_op_when_already_today() {
-        let mut store = build_store("Task @today myday:2026-05-06\n");
+        let mut store = build_store("Task myday:2026-05-06\n");
         assert!(matches!(
             store.set_my_day(0, "2026-05-06"),
             TagOutcome::Unchanged
@@ -1314,7 +1310,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_my_day_removes_tag_and_context() {
+    fn clear_my_day_removes_tag_and_legacy_context() {
         let mut store = build_store("Task +work @today myday:2026-05-06\n");
         assert!(matches!(store.clear_my_day(0), TagOutcome::Removed { .. }));
         assert_eq!(store.tasks()[0].raw, "Task +work");
@@ -1651,8 +1647,8 @@ mod tests {
         ));
         let task = &store.tasks()[0];
         assert_eq!(task.myday.as_deref(), Some("2026-05-06"));
-        assert!(task.contexts.iter().any(|c| c == "today"));
-        assert!(task.raw.ends_with("Buy milk @today myday:2026-05-06"));
+        assert!(!task.contexts.iter().any(|c| c == "today"));
+        assert!(task.raw.ends_with("Buy milk myday:2026-05-06"));
     }
 
     #[test]
@@ -1661,8 +1657,8 @@ mod tests {
         store.add_finalized("Buy milk");
         let task = &store.tasks()[0];
         assert_eq!(task.myday.as_deref(), Some("2026-05-06"));
-        assert!(task.contexts.iter().any(|c| c == "today"));
-        assert!(task.raw.ends_with("Buy milk @today myday:2026-05-06"));
+        assert!(!task.contexts.iter().any(|c| c == "today"));
+        assert!(task.raw.ends_with("Buy milk myday:2026-05-06"));
     }
 
     #[test]
@@ -1692,18 +1688,18 @@ mod tests {
         let mut store = build_store("");
         store.add_finalized("Carried over myday:2026-05-01");
         let task = &store.tasks()[0];
-        // Another day was chosen explicitly; no mirror for today is added.
+        // Another day was chosen explicitly; today's stamp is not added.
         assert_eq!(task.myday.as_deref(), Some("2026-05-01"));
         assert!(!task.contexts.iter().any(|c| c == "today"));
     }
 
     #[test]
-    fn add_mirrors_an_explicit_todays_stamp_once() {
+    fn add_keeps_an_explicit_todays_stamp_without_a_mirror_context() {
         let mut store = build_store("");
         store.add_finalized("Planned myday:2026-05-06");
         let task = &store.tasks()[0];
         assert_eq!(task.myday.as_deref(), Some("2026-05-06"));
-        assert!(task.contexts.iter().any(|c| c == "today"));
+        assert!(!task.contexts.iter().any(|c| c == "today"));
         assert_eq!(task.raw.matches("myday:").count(), 1);
     }
 

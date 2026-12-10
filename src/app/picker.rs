@@ -478,6 +478,37 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_my_day_row_toggles_the_my_day_filter() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = build_app("a myday:2026-05-06\nb\n");
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
+        terminal.draw(|f| crate::ui::draw(f, &app)).expect("draw");
+        let buf = terminal.backend().buffer().clone();
+        let row = (0..buf.area.height)
+            .find(|&y| {
+                (0..20)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .contains("today")
+            })
+            .expect("today row in sidebar");
+        let target = app
+            .filter_target_at(4, row)
+            .expect("my day row is clickable");
+        assert_eq!(target, crate::app::FilterTarget::MyDay);
+        app.toggle_filter_target(target.clone());
+        assert!(app.filter().my_day, "row must toggle the My Day view");
+        assert!(
+            app.filter().contexts.is_empty(),
+            "row must not filter on a literal @today context"
+        );
+        assert_eq!(app.visible_indices(), [0]);
+        app.toggle_filter_target(target);
+        assert!(!app.filter().my_day);
+        assert_eq!(app.visible_indices(), [0, 1]);
+    }
+
+    #[test]
     fn pick_cancel_clears_only_relevant_filter() {
         let mut app = build_app(crate::sample::TODO_RAW);
         // Pretend the user already had a project filter set, then opened

@@ -296,23 +296,23 @@ mod tests {
         assert!(matches!(store.undo(), UndoOutcome::Undone));
         assert_eq!(raws(&store), ["a"]);
         assert!(matches!(store.redo(), UndoOutcome::Undone));
-        assert_eq!(raws(&store), ["a", "2026-05-06 b @today myday:2026-05-06"]);
+        assert_eq!(raws(&store), ["a", "2026-05-06 b myday:2026-05-06"]);
         assert!(matches!(store.redo(), UndoOutcome::Undone));
         assert_eq!(
             raws(&store),
             [
                 "a",
-                "2026-05-06 b @today myday:2026-05-06",
-                "2026-05-06 c @today myday:2026-05-06"
+                "2026-05-06 b myday:2026-05-06",
+                "2026-05-06 c myday:2026-05-06"
             ]
         );
         assert_eq!(
             std::fs::read_to_string(&store.file_path).expect("read todo.txt"),
-            "a\n2026-05-06 b @today myday:2026-05-06\n2026-05-06 c @today myday:2026-05-06\n"
+            "a\n2026-05-06 b myday:2026-05-06\n2026-05-06 c myday:2026-05-06\n"
         );
         assert!(matches!(store.redo(), UndoOutcome::Nothing));
         assert!(matches!(store.undo(), UndoOutcome::Undone));
-        assert_eq!(raws(&store), ["a", "2026-05-06 b @today myday:2026-05-06"]);
+        assert_eq!(raws(&store), ["a", "2026-05-06 b myday:2026-05-06"]);
     }
 
     #[test]
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(store.history.redo_len(), 1);
         store.add_line("c");
         assert!(matches!(store.redo(), UndoOutcome::Nothing));
-        assert_eq!(raws(&store), ["a", "2026-05-06 c @today myday:2026-05-06"]);
+        assert_eq!(raws(&store), ["a", "2026-05-06 c myday:2026-05-06"]);
     }
 
     #[test]

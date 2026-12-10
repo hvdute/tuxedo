@@ -112,7 +112,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_default();
 
     // Layout: mode chip on left, hint in middle, right text right-aligned.
-    // The My Day view is reported in the filter sidebar (the `@today` row is
+    // The My Day view is reported in the filter sidebar (the MY DAY row is
     // selected there), not as an extra chip here.
     // Count comes before chord since a count prefix is typed first (e.g.
     // `5gg`), matching the order keys are actually pressed.
