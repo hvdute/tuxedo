@@ -783,6 +783,7 @@ pub fn render_prompt(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PromptRenameProject => ("✦ ", " RENAME PROJECT ", theme.accent.color),
         Mode::PromptRenameContext => ("✦ ", " RENAME CONTEXT ", theme.accent.color),
         Mode::PromptGithub => ("#", " ADD GITHUB ISSUE ", theme.accent.color),
+        Mode::PromptStatus => ("status:", " SET STATUS ", theme.accent.color),
         _ => return,
     };
     let block = Block::default()
@@ -2222,6 +2223,26 @@ mod tests {
         assert!(
             !popup.contains("work"),
             "expected 'work' not to be in popup (doesn't match 'hea')\n{popup}"
+        );
+    }
+
+    #[test]
+    fn status_prompt_renders_its_dialog_box() {
+        // Regression: PromptStatus had no arm in render_prompt, so the
+        // cleared prompt rect stayed blank and only the autocomplete
+        // popup below it drew.
+        let app = build_prompt_app("deploy\n", "in_pr", Mode::PromptStatus);
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(
+            text.contains("SET STATUS"),
+            "expected the SET STATUS dialog title\n{text}"
+        );
+        assert!(
+            text.contains("status:in_pr"),
+            "expected the typed status inside the dialog box\n{text}"
         );
     }
 }
