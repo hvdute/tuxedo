@@ -100,7 +100,10 @@ new upstream systems, with behaviour changes called out under Changed.
   (it never granted membership — the `myday:` value is the source of
   truth). Untouched legacy lines keep their `@today`; re-adding or removing
   a task strips it. The MY DAY sidebar row now toggles the My Day filter
-  instead of filtering on a literal `@today` context.
+  instead of filtering on a literal `@today` context. Since the row no
+  longer shows any token for membership, tasks on today's list carry a
+  `☀` gutter marker in the list (themeable via `list.my_day_marker`),
+  visible under any filter except the My Day view itself.
 
 ### Fixed
 

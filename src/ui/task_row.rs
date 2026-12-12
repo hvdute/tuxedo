@@ -24,6 +24,11 @@ pub struct RowOpts<'a> {
     /// How `match_term` is matched for highlighting; see `Prefs::search_mode`.
     pub search_mode: SearchMode,
     pub today: &'a str,
+    /// Mark tasks stamped `myday:<today>` with a `☀` gutter glyph, so
+    /// membership stays visible under every other filter. The caller
+    /// turns this off inside the My Day view itself, where every row is
+    /// a member and the glyph would say nothing.
+    pub show_my_day_marker: bool,
     /// Wall-clock `HH:MM`; a timed `due:` today turns overdue once this is
     /// past its time.
     pub now: &'a str,
@@ -57,6 +62,30 @@ pub fn build_line<'a>(task: &'a Task, opts: RowOpts<'a>, theme: &Theme) -> Line<
             format!("{:>3} ", opts.idx_label + 1),
             Style::default().ink(num_color),
         ));
+    }
+    // My Day gutter column, next to the line number and kept for every
+    // row (blank for non-members) so the columns after it — cursor
+    // glyph, priority, body — never shift between member and non-member
+    // rows. Membership is the `myday:` value (the same test the `M`
+    // filter and the sidebar count use), taken from the parsed task
+    // rather than any token rendered in the body: `myday:` itself is
+    // hidden from rows, and a legacy `@today` context must not grant
+    // the glyph. Done rows keep their stamp but are no longer in
+    // today's list, so they get the blank column. The caller turns the
+    // column off entirely inside the My Day view and the archive.
+    if opts.show_my_day_marker {
+        let in_my_day =
+            !task.done && !opts.today.is_empty() && task.myday.as_deref() == Some(opts.today);
+        if in_my_day {
+            spans.push(Span::styled(
+                "\u{2600} ",
+                Style::default()
+                    .ink(theme.list_my_day_marker())
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::raw("  "));
+        }
     }
     if opts.multi_mode {
         let mark = if opts.multi_checked { "[x] " } else { "[ ] " };
@@ -652,6 +681,7 @@ mod tests {
             match_term: Some("a"),
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            show_my_day_marker: false,
             now: "12:00",
             hidden_keys: &[],
             hide_unknown_keys: false,
@@ -681,6 +711,7 @@ mod tests {
             match_term: Some("cade"),
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            show_my_day_marker: false,
             now: "12:00",
             hidden_keys: &[],
             hide_unknown_keys: false,
@@ -717,6 +748,7 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            show_my_day_marker: false,
             now: "12:00",
             hidden_keys: hidden,
             hide_unknown_keys,
@@ -801,6 +833,7 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            show_my_day_marker: false,
             now: "12:00",
             hidden_keys: &[],
             hide_unknown_keys: false,
@@ -840,6 +873,7 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            show_my_day_marker: false,
             now: "12:00",
             hidden_keys: &[],
             hide_unknown_keys: false,
@@ -908,6 +942,100 @@ mod tests {
         );
     }
 
+    fn my_day_row(raw: &str, show: bool, theme: &Theme) -> Line<'static> {
+        let task = Box::leak(Box::new(parse_line(raw).unwrap()));
+        let opts = RowOpts {
+            today: "2026-05-06",
+            show_my_day_marker: show,
+            ..RowOpts::default()
+        };
+        build_line(task, opts, theme)
+    }
+
+    fn has_my_day_marker(line: &Line<'_>) -> bool {
+        line.spans.iter().any(|s| s.content.as_ref() == "\u{2600} ")
+    }
+
+    #[test]
+    fn my_day_marker_marks_only_todays_open_members() {
+        // The glyph is one cell: the gutter column must not drift.
+        assert_eq!("\u{2600}".width(), 1);
+        let member = my_day_row("Buy milk myday:2026-05-06", true, &MUTED);
+        assert!(has_my_day_marker(&member));
+        // The marker column sits next to the line number, ahead of the
+        // cursor glyph and the priority slot, which keep their places.
+        let task = Box::leak(Box::new(
+            parse_line("(A) Call dentist myday:2026-05-06").unwrap(),
+        ));
+        let opts = RowOpts {
+            show_line_num: true,
+            today: "2026-05-06",
+            show_my_day_marker: true,
+            ..RowOpts::default()
+        };
+        let pri = build_line(task, opts, &MUTED);
+        let texts: Vec<&str> = pri.spans.iter().map(|s| s.content.as_ref()).collect();
+        let at = |needle: &str| texts.iter().position(|t| *t == needle).expect(needle);
+        assert_eq!(texts[0], "  1 ");
+        assert!(at("  1 ") < at("\u{2600} ") && at("\u{2600} ") < at("(A) "));
+        // The column is reserved for non-members too (blank), so the
+        // body starts in the same cell on member and non-member rows.
+        let body_at = |line: &Line<'_>, needle: &str| {
+            let joined: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            // Cell width, not bytes: `☀` is one cell but three bytes.
+            joined[..joined.find(needle).expect(needle)].width()
+        };
+        let member = my_day_row("(A) Call myday:2026-05-06", true, &MUTED);
+        let plain = my_day_row("(A) Call", true, &MUTED);
+        assert_eq!(body_at(&member, "Call"), body_at(&plain, "Call"));
+        for raw in [
+            // Stamped for another day: carried over, no longer today's list.
+            "Carried over myday:2026-05-05",
+            "Planned myday:2026-05-07",
+            // A legacy `@today` context alone never grants membership.
+            "Stale @today only",
+            // Done rows keep the stamp but have left today's list.
+            "x 2026-05-06 2026-05-06 Done member myday:2026-05-06",
+            "Plain task",
+        ] {
+            assert!(!has_my_day_marker(&my_day_row(raw, true, &MUTED)), "{raw}");
+        }
+        // Off inside the My Day view (and in the archive): a member row
+        // carries no glyph when the caller suppresses it.
+        assert!(!has_my_day_marker(&my_day_row(
+            "Buy milk myday:2026-05-06",
+            false,
+            &MUTED
+        )));
+    }
+
+    #[test]
+    fn my_day_marker_survives_ellipsizing_and_takes_the_theme_ink() {
+        let raw = "A very long task that runs well past the pane myday:2026-05-06";
+        let line = ellipsize(my_day_row(raw, true, &MUTED), 20);
+        assert!(has_my_day_marker(&line), "gutter glyph must not clip away");
+        let member = my_day_row("Buy milk myday:2026-05-06", true, &MUTED);
+        let glyph = member
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() == "\u{2600} ")
+            .expect("marker span");
+        assert_eq!(glyph.style.fg, Some(MUTED.accent.color));
+        assert!(glyph.style.add_modifier.contains(Modifier::BOLD));
+        let mut themed = MUTED;
+        themed.el.list_my_day_marker = Some(Ink {
+            color: Color::Rgb(1, 2, 3),
+            mods: Modifier::empty(),
+        });
+        let member = my_day_row("Buy milk myday:2026-05-06", true, &themed);
+        let glyph = member
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() == "\u{2600} ")
+            .expect("marker span");
+        assert_eq!(glyph.style.fg, Some(Color::Rgb(1, 2, 3)));
+    }
+
     #[test]
     fn unknown_keys_collapse_whitespace() {
         // Leading, doubled, and trailing spaces from hidden tokens collapse.
@@ -970,6 +1098,7 @@ mod tests {
         let render = |date_format| {
             let opts = RowOpts {
                 today: "2026-05-06",
+                show_my_day_marker: false,
                 date_format,
                 ..RowOpts::default()
             };
@@ -998,6 +1127,7 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            show_my_day_marker: false,
             now: "12:00",
             hidden_keys: &[],
             hide_unknown_keys: false,
@@ -1070,6 +1200,7 @@ mod tests {
         let task = parse_line(raw).unwrap();
         let opts = RowOpts {
             today: "2026-05-06",
+            show_my_day_marker: false,
             relative_dates,
             ..RowOpts::default()
         };
@@ -1095,6 +1226,7 @@ mod tests {
             let task = parse_line(raw).unwrap();
             let opts = RowOpts {
                 today: "2026-05-06",
+                show_my_day_marker: false,
                 relative_dates,
                 date_format,
                 ..RowOpts::default()
@@ -1126,6 +1258,7 @@ mod tests {
         let task = parse_line("Pay rent due:2026-05-06").unwrap();
         let opts = RowOpts {
             today: "2026-05-06",
+            show_my_day_marker: false,
             relative_dates: true,
             ..RowOpts::default()
         };
@@ -1145,6 +1278,7 @@ mod tests {
         let task = Box::leak(Box::new(parse_line(raw).unwrap()));
         let opts = RowOpts {
             today: "2026-05-06",
+            show_my_day_marker: false,
             ..RowOpts::default()
         };
         build_line(task, opts, theme)
@@ -1217,6 +1351,7 @@ mod tests {
             match_term: None,
             search_mode: SearchMode::Fuzzy,
             today: "2026-05-06",
+            show_my_day_marker: false,
             now: "12:00",
             hidden_keys: &[],
             hide_unknown_keys: false,
@@ -1266,6 +1401,7 @@ mod tests {
         let task = parse_line(raw).unwrap();
         let opts = RowOpts {
             today: "2026-05-06",
+            show_my_day_marker: false,
             status_markers: mode,
             ..RowOpts::default()
         };
@@ -1389,6 +1525,7 @@ mod tests {
         let task = parse_line("a [x] b").unwrap();
         let opts = RowOpts {
             today: "2026-05-06",
+            show_my_day_marker: false,
             status_markers: StatusMarkers::Fg,
             ..RowOpts::default()
         };
@@ -1459,6 +1596,7 @@ mod ellipsize_tests {
         let hidden = vec!["uid".to_string()];
         let opts = RowOpts {
             today: "2026-05-06",
+            show_my_day_marker: false,
             hidden_keys: &hidden,
             ..RowOpts::default()
         };
@@ -1493,6 +1631,7 @@ mod ellipsize_tests {
         for mode in [StatusMarkers::Fg, StatusMarkers::Bg] {
             let opts = RowOpts {
                 today: "2026-05-06",
+                show_my_day_marker: false,
                 status_markers: mode,
                 ..RowOpts::default()
             };
@@ -1506,6 +1645,7 @@ mod ellipsize_tests {
     fn ellipsis_takes_a_cut_relative_due_tokens_style() {
         let opts = RowOpts {
             today: "2026-05-06",
+            show_my_day_marker: false,
             relative_dates: true,
             ..RowOpts::default()
         };

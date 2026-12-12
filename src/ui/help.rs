@@ -225,7 +225,7 @@ fn view(app: &App) -> Section {
             // height-bound overlay from growing.
             (
                 keys(app, &[ToggleMyDay, ToggleMyDayFilter]),
-                "my day toggle / show only".into(),
+                "my day toggle / show only (\u{2600} = in today)".into(),
             ),
             (
                 keys(app, &[ToggleShowBlocked]),

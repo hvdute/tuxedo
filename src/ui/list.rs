@@ -126,6 +126,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 match_term,
                 search_mode: app.prefs.search_mode,
                 today: app.today(),
+                // Off inside the My Day view itself: every row there is a
+                // member, so the gutter marker would only add noise.
+                show_my_day_marker: !app.filter().my_day,
                 now: app.now_time(),
                 hidden_keys: &app.prefs.hidden_keys,
                 hide_unknown_keys: app.prefs.hide_unknown_keys,

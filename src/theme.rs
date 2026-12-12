@@ -314,6 +314,8 @@ elements! {
 
     /// `▸` / `✓` glyph on the cursor row of the task list.
     list_cursor_marker = "list.cursor_marker" => |t| t.accent;
+    /// `☀` gutter marker on tasks in today's My Day list.
+    list_my_day_marker = "list.my_day_marker" => |t| t.accent;
 
     /// `[ ]` / `[_]` open status marker.
     marker_open = "marker.open" => |t| t.overdue;

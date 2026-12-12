@@ -147,6 +147,7 @@ element you leave out keeps falling back to the base field shown.
 | `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
 | `header.sort` | `sort:` label | `accent` |
 | `list.cursor_marker` | `▸`/`✓` on the cursor row | `accent` |
+| `list.my_day_marker` | `☀` gutter marker on tasks in today's My Day list | `accent` |
 | `marker.open` `marker.done` `marker.cancelled` | `[ ]`/`[_]`, `[x]`, `[-]` status markers | `overdue`, `project`, `dim` |
 | `marker.info` `marker.important` `marker.question` | `[i]`, `[!]` (and the `[.]` `[..]` `[·]` WIP dots), `[?]` status markers | `pri_d`, `context`, `accent` |
 | `list.overdue_text` | body text of open, overdue tasks | default body color |
@@ -766,6 +767,15 @@ rewrite and `tuxedo add` stamp the same `myday:<today>` marker on the line
 they create, so a task typed today shows up under `M` without a second press.
 A line typed with an explicit `myday:` keeps that date. The add and the stamp
 are one undo step.
+
+Outside that view, tasks on today's list carry a `☀` in a gutter
+column next to the line number (kept blank on other rows, so nothing
+shifts), so membership is visible while browsing any
+other filter — a project or context filter, a `/` search, a sort. The
+glyph follows the same membership test as the `M` filter itself
+(`myday:<today>` on an open task), never a legacy `@today` context, and
+it is hidden inside the My Day view where every row is a member anyway.
+Recolor it with the `list.my_day_marker` theme key.
 
 `M` filters the list to today's stamped tasks; `M` again clears it. While it
 is on, the filter sidebar's MY DAY section shows its row as selected (shown
