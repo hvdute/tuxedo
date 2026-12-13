@@ -86,9 +86,6 @@ pub enum FilterTarget {
     Project(String),
     Context(String),
     Status(String),
-    /// The synthetic MY DAY sidebar row: toggles the `myday:`-equals-today
-    /// view filter, not a literal context filter.
-    MyDay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,20 +238,13 @@ pub enum FilterSection {
     Saved,
     Projects,
     Contexts,
-    /// Fork: today's My Day list as its own sidebar section (D9).
-    MyDay,
     Statuses,
 }
 
 impl FilterSection {
     /// Sidebar order when the config doesn't set `filter_sections`.
-    pub const DEFAULT_ORDER: [Self; 5] = [
-        Self::Projects,
-        Self::Contexts,
-        Self::MyDay,
-        Self::Statuses,
-        Self::Saved,
-    ];
+    pub const DEFAULT_ORDER: [Self; 4] =
+        [Self::Projects, Self::Contexts, Self::Statuses, Self::Saved];
 
     /// Parse a comma-separated section list. Unknown and repeated names are
     /// dropped; sections left out are appended in default order. A list
@@ -283,7 +273,6 @@ impl fmt::Display for FilterSection {
             Self::Saved => "saved",
             Self::Projects => "projects",
             Self::Contexts => "contexts",
-            Self::MyDay => "myday",
             Self::Statuses => "statuses",
         })
     }
@@ -296,7 +285,6 @@ impl FromStr for FilterSection {
             "saved" => Ok(Self::Saved),
             "projects" => Ok(Self::Projects),
             "contexts" => Ok(Self::Contexts),
-            "myday" => Ok(Self::MyDay),
             "statuses" => Ok(Self::Statuses),
             _ => Err(()),
         }

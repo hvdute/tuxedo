@@ -61,6 +61,16 @@ new upstream systems, with behaviour changes called out under Changed.
 - **Settings overlay scrolls** (`j`/`k`, paging, `g`/`G`) like the help
   overlay, so the fork's NOTES/VERSION sections plus upstream's DISPLAY
   rows no longer clip BEHAVIOR/KEYBINDINGS unreachable on short terminals.
+- **Sidebar scrolls and is text-filterable**: a project/context list longer
+  than the terminal no longer pushes the CONTEXTS section (and everything
+  below it) off screen unreachable — `fp`/`fc`/`fm`/`ff` stepping keeps the
+  previewed row visible, the wheel over the sidebar scrolls it, and clicks
+  resolve through the offset. Pressing `/` inside those pickers types a
+  case-insensitive substring filter that narrows the sidebar list in place
+  (order unchanged; `filter_sections`/`filter_order` are untouched).
+  The synthetic MY DAY sidebar section is removed — the `M` view and
+  the header already report it, and `myday` is no longer a
+  `filter_sections` name.
 - **`@today` as its own sidebar section** (`filter_sections` name `myday`),
   shown while My Day is on or tasks are stamped for today, instead of an
   injected context row. The archive still ignores My Day membership.

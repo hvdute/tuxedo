@@ -54,6 +54,7 @@ pub use draft_overlay::{
 };
 pub use flash::Flash;
 pub use palette::CommandPaletteState;
+pub(crate) use picker::pick_filter_matches;
 pub use prefs::{Layout, Prefs};
 pub use selection::Selection;
 pub use types::{
@@ -198,6 +199,14 @@ pub struct App {
     pick_pinned: Vec<String>,
     /// Value the `fp`/`fc` picker currently previews (and `r` renames).
     pick_current: Option<String>,
+    /// Text typed after `/` inside a picker: only sidebar/picker values
+    /// containing it (case-insensitive substring) stay in play. Cleared when
+    /// the picker accepts or cancels, so a later visit starts unfiltered.
+    /// Ordering is untouched - matches stay in the configured order.
+    pick_filter: String,
+    /// True while `/`-filter input is being typed inside a picker: printable
+    /// keys extend [`Self::pick_filter`] instead of acting as picker keys.
+    pick_filtering: bool,
     /// Mode a `+`/`c`/`#` prompt returns to on Enter/Esc, so a prompt opened
     /// from Visual applies to the selection and keeps Visual on cancel.
     prompt_prior: Mode,
@@ -219,9 +228,15 @@ pub struct App {
     /// Screen rect of the last-rendered left sidebar (filters list), for
     /// mapping a click back to the project/context row it landed on.
     pub(crate) filters_rect: Cell<Rect>,
+    /// Vertical scroll offset (rows from the top of the sidebar's line list)
+    /// for the left sidebar. Updated at render time via `Cell` (same pattern
+    /// as `view_scroll`): the renderer keeps the picker preview visible and
+    /// otherwise sticks to the previous offset, clamped to the content.
+    pub(crate) filters_scroll: Cell<u16>,
     /// Sparse `(rendered line, target)` pairs for the sidebar's filter rows
-    /// — only project/context row lines appear. The sidebar doesn't scroll,
-    /// so a line index is directly a row offset from `filters_rect.y`.
+    /// — only project/context row lines appear. Line indexes are into the
+    /// full (unscrolled) line list; `filter_target_at` adds the sidebar's
+    /// scroll offset to turn a screen row back into one.
     pub(crate) filters_row_index: RefCell<Vec<(usize, FilterTarget)>>,
     /// Screen rect of the last-rendered detail pane (right sidebar).
     pub(crate) detail_rect: Cell<Rect>,
@@ -352,12 +367,15 @@ impl App {
             saved_pick_idx: 0,
             pick_pinned: Vec::new(),
             pick_current: None,
+            pick_filter: String::new(),
+            pick_filtering: false,
             prompt_prior: Mode::Normal,
             command_palette: CommandPaletteState::default(),
             view_scroll: std::array::from_fn(|_| Cell::new(0)),
             view_body_rect: std::array::from_fn(|_| Cell::new(Rect::default())),
             view_row_index: std::array::from_fn(|_| RefCell::new(Vec::new())),
             filters_rect: Cell::new(Rect::default()),
+            filters_scroll: Cell::new(0),
             filters_row_index: RefCell::new(Vec::new()),
             detail_rect: Cell::new(Rect::default()),
             detail_token_index: RefCell::new(Vec::new()),
@@ -397,6 +415,9 @@ impl App {
             .set_complete_parent_with_subtasks(complete_parents);
         self.file_path = file_path;
         self.cursor = 0;
+        self.filters_scroll.set(0);
+        self.pick_filter.clear();
+        self.pick_filtering = false;
         self.recompute_visible();
     }
 
@@ -696,6 +717,61 @@ impl App {
         self.settings_scroll.set(row);
     }
 
+    /// Screen rect of the last-rendered left sidebar (see `filters_rect`).
+    pub fn filters_rect(&self) -> Rect {
+        self.filters_rect.get()
+    }
+
+    /// First visible row of the left sidebar. The renderer clamps it to the
+    /// content, so the wheel handler may overshoot (like the help overlay).
+    pub fn filters_scroll(&self) -> u16 {
+        self.filters_scroll.get()
+    }
+
+    pub fn set_filters_scroll(&self, row: u16) {
+        self.filters_scroll.set(row);
+    }
+
+    /// Whether a terminal cell falls inside the last-rendered sidebar.
+    pub fn point_in_filters(&self, col: u16, row: u16) -> bool {
+        let rect = self.filters_rect.get();
+        col >= rect.x && col < rect.x + rect.width && row >= rect.y && row < rect.y + rect.height
+    }
+
+    /// Scroll the sidebar one row down/up (mouse wheel over the sidebar).
+    /// Returns true when the offset changed; the renderer clamps it to the
+    /// content height on the next frame.
+    pub fn scroll_filters(&self, forward: bool) -> bool {
+        let before = self.filters_scroll.get();
+        let after = if forward {
+            before.saturating_add(1)
+        } else {
+            before.saturating_sub(1)
+        };
+        self.filters_scroll.set(after);
+        after != before
+    }
+
+    /// Value the `fp`/`fc`/`fm` picker currently previews, if any.
+    pub fn pick_current(&self) -> Option<&str> {
+        self.pick_current.as_deref()
+    }
+
+    /// Index of the saved filter the `ff` picker currently previews.
+    pub fn saved_pick_idx(&self) -> usize {
+        self.saved_pick_idx
+    }
+
+    /// Text typed after `/` inside a picker to narrow its sidebar values.
+    pub fn pick_filter(&self) -> &str {
+        &self.pick_filter
+    }
+
+    /// True while `/`-filter input is being typed inside a picker.
+    pub fn pick_filtering(&self) -> bool {
+        self.pick_filtering
+    }
+
     pub fn queue_link(&mut self, url: String) {
         self.pending_link = Some(url);
     }
@@ -811,9 +887,9 @@ impl App {
         {
             return None;
         }
-        // The sidebar renders as one unscrolled Paragraph, so the line index
-        // is just the row offset from the rect's top.
-        let line = (row - rect.y) as usize;
+        // The sidebar scrolls: the clicked screen row maps back into the
+        // full line list through the render-time scroll offset.
+        let line = self.filters_scroll.get() as usize + (row - rect.y) as usize;
         self.filters_row_index
             .borrow()
             .iter()
@@ -853,10 +929,6 @@ impl App {
             FilterTarget::Project(name) => (&mut self.filter.projects, name),
             FilterTarget::Context(name) => (&mut self.filter.contexts, name),
             FilterTarget::Status(name) => (&mut self.filter.statuses, name),
-            FilterTarget::MyDay => {
-                self.toggle_my_day_filter();
-                return;
-            }
         };
         match selected.iter().position(|n| *n == name) {
             Some(i) => {

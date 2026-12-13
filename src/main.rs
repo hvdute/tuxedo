@@ -664,8 +664,19 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
                 app.cursor = i;
             }
         }
-        MouseEventKind::ScrollDown => app.cursor = app.cursor.saturating_add(1),
-        MouseEventKind::ScrollUp => app.cursor = app.cursor.saturating_sub(1),
+        MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+            // Over the sidebar the wheel scrolls the sidebar itself (reaching
+            // contexts/projects below the fold); elsewhere it moves the
+            // task cursor like `j`/`k`.
+            if app.point_in_filters(mouse.column, mouse.row) {
+                return app.scroll_filters(matches!(mouse.kind, MouseEventKind::ScrollDown));
+            }
+            if matches!(mouse.kind, MouseEventKind::ScrollDown) {
+                app.cursor = app.cursor.saturating_add(1);
+            } else {
+                app.cursor = app.cursor.saturating_sub(1);
+            }
+        }
         _ => return false,
     }
     app.clamp_cursor();
@@ -1222,7 +1233,35 @@ fn handle_pick_grouping(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_pick(app: &mut App, key: KeyEvent) {
+    // `/`-filter input: printable keys type into the sidebar filter instead
+    // of acting as picker keys (so `j`/`k`/`r`/space are text here), arrows
+    // and Ctrl-n/Ctrl-p step the surviving matches, Enter accepts the
+    // picker, and Esc clears the filter (a second Esc cancels the picker).
+    if app.pick_filtering() {
+        match key.code {
+            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.pick_step(true)
+            }
+            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.pick_step(false)
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                app.pick_filter_push(ch);
+            }
+            KeyCode::Backspace => app.pick_filter_pop(),
+            KeyCode::Down => app.pick_step(true),
+            KeyCode::Up => app.pick_step(false),
+            KeyCode::Enter => app.pick_accept(),
+            KeyCode::Esc => app.pick_filter_clear(),
+            _ => {}
+        }
+        return;
+    }
     match key.code {
+        KeyCode::Char('/') => app.begin_pick_filter(),
         KeyCode::Char('j') | KeyCode::Down => app.pick_step(true),
         KeyCode::Char('k') | KeyCode::Up => app.pick_step(false),
         // Renaming rewrites todo.txt; done.txt stays read-only.
@@ -4286,6 +4325,99 @@ mod tests {
         app.cursor = 2;
         handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 3, 4));
         assert_eq!(app.cursor, 2, "must not scroll past the last task");
+    }
+
+    #[test]
+    fn slash_in_picker_types_a_sidebar_filter_until_cleared() {
+        let mut app = build_app_with_raw("a +work @phone\nb +home @office\nc +work @phone\n");
+        app.recompute_visible();
+        app.enter_pick_context();
+        assert_eq!(app.mode, Mode::PickContext);
+
+        handle_pick(&mut app, key('/'));
+        assert!(app.pick_filtering(), "/ starts sidebar filter input");
+
+        // While filtering, `j` is text, not "step down".
+        handle_pick(&mut app, key('j'));
+        assert_eq!(app.pick_filter(), "j");
+        assert!(app.filter().contexts.is_empty(), "nothing matches /j");
+        handle_pick(&mut app, kev(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(app.pick_filter(), "");
+
+        for ch in "pho".chars() {
+            handle_pick(&mut app, key(ch));
+        }
+        assert_eq!(app.filter().contexts, ["phone"]);
+
+        // Esc clears only the filter text; the picker stays open.
+        handle_pick(&mut app, kev(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!app.pick_filtering());
+        assert_eq!(app.pick_filter(), "");
+        assert_eq!(app.mode, Mode::PickContext);
+        assert_eq!(app.filter().contexts, ["phone"]);
+
+        handle_pick(&mut app, kev(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.filter().contexts, ["phone"]);
+    }
+
+    #[test]
+    fn scroll_wheel_over_sidebar_scrolls_it_not_the_task_cursor() {
+        let raw: String = (1..=12)
+            .map(|i| format!("task{i} +proj{i:02} @ctx{i:02}\n"))
+            .collect();
+        let mut app = build_app_with_raw(&raw);
+        app.prefs.layout.left = true;
+        app.prefs.layout.right = false;
+        app.recompute_visible();
+        render_filters_test(&app);
+        assert_eq!(app.filters_scroll(), 0);
+        assert!(
+            app.filter_target_at(5, 19).is_none(),
+            "the last visible row is a project row, contexts are below the fold"
+        );
+
+        // Wheel over the task list still moves the task cursor.
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 30, 5));
+        assert_eq!(app.cursor, 1);
+        assert_eq!(app.filters_scroll(), 0);
+
+        // Wheel over the sidebar scrolls the sidebar only.
+        for _ in 0..15 {
+            assert!(handle_mouse(
+                &mut app,
+                mouse(MouseEventKind::ScrollDown, 5, 3)
+            ));
+            render_filters_test(&app);
+        }
+        assert_eq!(app.cursor, 1, "task cursor untouched by sidebar scroll");
+        assert!(app.filters_scroll() > 0, "sidebar scrolled down");
+
+        // The context that was below the fold is now visible and clickable,
+        // resolving through the scroll offset to the right target.
+        let row = (0..20u16)
+            .find(|&y| {
+                app.filter_target_at(5, y)
+                    == Some(tuxedo::app::FilterTarget::Context("ctx12".into()))
+            })
+            .expect("ctx12 row scrolled into view");
+        handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, row),
+        );
+        assert_eq!(app.filter().contexts, ["ctx12"]);
+
+        // Wheel back up over the sidebar returns to the top and then reports
+        // no change.
+        for _ in 0..20 {
+            handle_mouse(&mut app, mouse(MouseEventKind::ScrollUp, 5, 3));
+            render_filters_test(&app);
+        }
+        assert_eq!(app.filters_scroll(), 0);
+        assert!(!handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::ScrollUp, 5, 3)
+        ));
     }
 
     fn build_app_with_raw(raw: &str) -> App {

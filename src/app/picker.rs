@@ -39,6 +39,13 @@ impl PickDim {
     }
 }
 
+/// Whether `name` survives the picker's `/`-filter text: a case-insensitive
+/// substring match. No ordering is imposed - callers keep the configured
+/// sidebar order and simply drop non-matches.
+pub(crate) fn pick_filter_matches(name: &str, filter: &str) -> bool {
+    filter.is_empty() || name.to_lowercase().contains(filter.to_lowercase().as_str())
+}
+
 impl App {
     /// Enter project-picker mode. With no project filter active, seeds from
     /// the cursor task's first project (falling back to the alphabetical
@@ -81,6 +88,8 @@ impl App {
         };
         self.pick_pinned = selected;
         self.pick_current = Some(current);
+        self.pick_filter.clear();
+        self.pick_filtering = false;
         self.mode = mode;
         self.sync_pick_filter(dim);
     }
@@ -108,6 +117,26 @@ impl App {
                 .map(|(s, _)| s.to_string())
                 .collect(),
         }
+    }
+
+    /// Values the picker can currently step to: `pick_values` narrowed by
+    /// the `/`-filter text. Order is the configured sidebar order, unchanged.
+    fn pick_candidates(&self, dim: PickDim) -> Vec<String> {
+        self.pick_values(dim)
+            .into_iter()
+            .filter(|v| pick_filter_matches(v, &self.pick_filter))
+            .collect()
+    }
+
+    /// Indices into `saved_filters` surviving the `/`-filter text (matched
+    /// on the saved name), in list order.
+    fn saved_candidates(&self) -> Vec<usize> {
+        self.saved_filters
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| pick_filter_matches(&f.name, &self.pick_filter))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// The filter list a picker dimension edits.
@@ -246,6 +275,8 @@ impl App {
             return;
         }
         self.saved_pick_restore = Some(self.filter.search.clone());
+        self.pick_filter.clear();
+        self.pick_filtering = false;
         // Highlight the saved filter matching the active search, else the
         // first; track the index so duplicate queries stay distinguishable.
         self.saved_pick_idx = self
@@ -269,6 +300,8 @@ impl App {
         }
         self.pick_pinned.clear();
         self.pick_current = None;
+        self.pick_filter.clear();
+        self.pick_filtering = false;
         self.mode = Mode::Normal;
     }
 
@@ -289,6 +322,8 @@ impl App {
         }
         self.pick_pinned.clear();
         self.pick_current = None;
+        self.pick_filter.clear();
+        self.pick_filtering = false;
         self.cursor = 0;
         self.mode = Mode::Normal;
         self.recompute_visible();
@@ -297,7 +332,7 @@ impl App {
     /// Step through projects/contexts within picker mode.
     pub fn pick_step(&mut self, forward: bool) {
         if let Some(dim) = PickDim::of(self.mode) {
-            let all = self.pick_values(dim);
+            let all = self.pick_candidates(dim);
             if all.is_empty() {
                 return;
             }
@@ -320,15 +355,20 @@ impl App {
             return;
         }
         if self.mode == Mode::PickSavedFilter {
-            let len = self.saved_filters.len();
-            if len == 0 {
+            let candidates = self.saved_candidates();
+            if candidates.is_empty() {
                 return;
             }
-            self.saved_pick_idx = if forward {
-                (self.saved_pick_idx + 1) % len
+            let pos = candidates
+                .iter()
+                .position(|&i| i == self.saved_pick_idx)
+                .unwrap_or(0);
+            let len = candidates.len();
+            self.saved_pick_idx = candidates[if forward {
+                (pos + 1) % len
             } else {
-                (self.saved_pick_idx + len - 1) % len
-            };
+                (pos + len - 1) % len
+            }];
             self.filter.search = self.saved_filters[self.saved_pick_idx].query.clone();
             self.cursor = 0;
             self.recompute_visible();
@@ -339,8 +379,9 @@ impl App {
     /// `+work  (1/7)` for the previewed value, plus `· N selected` once
     /// more than one value filters the list.
     fn flash_pick(&mut self, dim: PickDim) {
-        let all = self.pick_values(dim);
+        let all = self.pick_candidates(dim);
         let Some(cur) = self.pick_current.clone() else {
+            self.flash(format!("no matches for /{}", self.pick_filter));
             return;
         };
         let pos = position_of(&all, &cur);
@@ -349,14 +390,105 @@ impl App {
         if selected > 1 {
             msg.push_str(&format!("  · {selected} selected"));
         }
+        if !self.pick_filter.is_empty() {
+            msg.push_str(&format!("  · /{}", self.pick_filter));
+        }
         self.flash(msg);
     }
 
     fn flash_pick_saved(&mut self) {
-        let len = self.saved_filters.len();
+        let candidates = self.saved_candidates();
+        if candidates.is_empty() {
+            self.flash(format!("no matches for /{}", self.pick_filter));
+            return;
+        }
+        let pos = candidates
+            .iter()
+            .position(|&i| i == self.saved_pick_idx)
+            .unwrap_or(0);
         if let Some(f) = self.saved_filters.get(self.saved_pick_idx) {
             let name = f.name.clone();
-            self.flash(format!("{}  ({}/{})", name, self.saved_pick_idx + 1, len));
+            let mut msg = format!("{}  ({}/{})", name, pos + 1, candidates.len());
+            if !self.pick_filter.is_empty() {
+                msg.push_str(&format!("  · /{}", self.pick_filter));
+            }
+            self.flash(msg);
+        }
+    }
+
+    /// `/` inside a project/context/status/saved picker: start narrowing the
+    /// sidebar list by typed text. No-op in the due-date picker, which has
+    /// no sidebar list to narrow. While filtering, printable keys append to
+    /// the filter text (see `pick_filter_push`); `j`/`k` type again.
+    pub fn begin_pick_filter(&mut self) {
+        let active = matches!(
+            self.mode,
+            Mode::PickProject | Mode::PickContext | Mode::PickStatus | Mode::PickSavedFilter
+        );
+        if active {
+            self.pick_filtering = true;
+            self.refresh_pick_after_filter();
+        }
+    }
+
+    /// Append one typed character to the picker filter and re-preview the
+    /// first surviving value (keeping the current preview while it matches).
+    pub fn pick_filter_push(&mut self, ch: char) {
+        if !self.pick_filtering {
+            return;
+        }
+        self.pick_filter.push(ch);
+        self.refresh_pick_after_filter();
+    }
+
+    /// Delete the last filter character (Backspace while filtering).
+    pub fn pick_filter_pop(&mut self) {
+        if !self.pick_filtering {
+            return;
+        }
+        self.pick_filter.pop();
+        self.refresh_pick_after_filter();
+    }
+
+    /// Esc while filtering: drop the filter text and return to plain picker
+    /// keys, staying in the picker. A second Esc cancels the picker.
+    pub fn pick_filter_clear(&mut self) {
+        if !self.pick_filtering {
+            return;
+        }
+        self.pick_filter.clear();
+        self.pick_filtering = false;
+        self.refresh_pick_after_filter();
+    }
+
+    /// Re-seed the preview from the filtered candidate list after the filter
+    /// text changed, then re-sync the task filter and flash.
+    fn refresh_pick_after_filter(&mut self) {
+        if let Some(dim) = PickDim::of(self.mode) {
+            let candidates = self.pick_candidates(dim);
+            let keep = self
+                .pick_current
+                .as_deref()
+                .is_some_and(|c| candidates.iter().any(|v| v == c));
+            if !keep {
+                self.pick_current = candidates.first().cloned();
+            }
+            self.sync_pick_filter(dim);
+            return;
+        }
+        if self.mode == Mode::PickSavedFilter {
+            let candidates = self.saved_candidates();
+            if candidates.contains(&self.saved_pick_idx) {
+                // Preview still matches: keep it (and its applied search).
+            } else if let Some(&first) = candidates.first() {
+                self.saved_pick_idx = first;
+                self.filter.search = self.saved_filters[first].query.clone();
+            } else {
+                self.filter.search.clear();
+            }
+            self.cursor = 0;
+            self.recompute_visible();
+            self.flash_pick_saved();
         }
     }
 
@@ -475,37 +607,6 @@ mod tests {
         assert_eq!(app.visible_indices(), [1]);
         app.toggle_filter_target(target);
         assert!(app.filter.statuses.is_empty());
-    }
-
-    #[test]
-    fn clicking_the_my_day_row_toggles_the_my_day_filter() {
-        use ratatui::{Terminal, backend::TestBackend};
-        let mut app = build_app("a myday:2026-05-06\nb\n");
-        let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("terminal");
-        terminal.draw(|f| crate::ui::draw(f, &app)).expect("draw");
-        let buf = terminal.backend().buffer().clone();
-        let row = (0..buf.area.height)
-            .find(|&y| {
-                (0..20)
-                    .map(|x| buf[(x, y)].symbol().to_string())
-                    .collect::<String>()
-                    .contains("today")
-            })
-            .expect("today row in sidebar");
-        let target = app
-            .filter_target_at(4, row)
-            .expect("my day row is clickable");
-        assert_eq!(target, crate::app::FilterTarget::MyDay);
-        app.toggle_filter_target(target.clone());
-        assert!(app.filter().my_day, "row must toggle the My Day view");
-        assert!(
-            app.filter().contexts.is_empty(),
-            "row must not filter on a literal @today context"
-        );
-        assert_eq!(app.visible_indices(), [0]);
-        app.toggle_filter_target(target);
-        assert!(!app.filter().my_day);
-        assert_eq!(app.visible_indices(), [0, 1]);
     }
 
     #[test]
