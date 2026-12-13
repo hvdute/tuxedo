@@ -778,10 +778,9 @@ it is hidden inside the My Day view where every row is a member anyway.
 Recolor it with the `list.my_day_marker` theme key.
 
 `M` filters the list to today's stamped tasks; `M` again clears it. While it
-is on, the filter sidebar's MY DAY section shows its row as selected (shown
-even when no task is stamped yet), so the active view is visible at a glance
-without a separate banner; the header adds `filter:MY DAY` when there is
-room. Like `fp` / `fc`, it is session state and is not written to config.
+is on, the header adds `filter:MY DAY` when there is room, so the active view
+is visible at a glance; there is no separate sidebar section for it. Like
+`fp` / `fc`, it is session state and is not written to config.
 
 To open straight into that view, set:
 
@@ -1392,6 +1391,17 @@ repeated names are ignored and any section you leave out is appended in the
 default order (`projects, contexts, statuses, saved`). Both settings are config-only and hot-reload
 like every other field.
 
+When the lists are longer than the terminal, the sidebar scrolls instead of
+cutting off: stepping through `fp`/`fc`/`fm`/`ff` with `j`/`k` keeps the
+previewed row on screen, the mouse wheel over the sidebar scrolls it without
+moving the task cursor, and sidebar clicks resolve through the scroll offset.
+Inside any of those pickers, press `/` and type to filter the sidebar list
+in place — only names containing the text (case-insensitive) stay visible and
+steppable, in the usual order (`filter_order` is unchanged). `↑`/`↓` or
+`Ctrl-n`/`Ctrl-p` step the matches, `Backspace` deletes, `Esc` clears the
+filter text (a second `Esc` cancels the picker), and `Enter` keeps the
+previewed filter.
+
 ### Priority presets
 
 `p` cycles the selected task's priority. The ring defaults to
@@ -1641,8 +1651,7 @@ characters just aren't drawn.
 Rows are also filtered automatically: any `key:value` token whose key is not
 one of the extensions tuxedo understands — `due`, `rec`, `t`, `note` — is
 dropped, so task lines read as todo.txt. That includes `myday:`, which is
-bookkeeping; the MY DAY sidebar section and the `M` view report membership
-instead. To render every token in
+bookkeeping; the `M` view and the header label report membership instead. To render every token in
 full, turn it off:
 
 ```toml

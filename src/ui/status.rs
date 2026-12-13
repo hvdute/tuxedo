@@ -112,8 +112,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_default();
 
     // Layout: mode chip on left, hint in middle, right text right-aligned.
-    // The My Day view is reported in the filter sidebar (the MY DAY row is
-    // selected there), not as an extra chip here.
+    // The My Day view is reported in the header (`filter:MY DAY`), not as
+    // an extra chip here.
     // Count comes before chord since a count prefix is typed first (e.g.
     // `5gg`), matching the order keys are actually pressed.
     let chip_text = format!(" {mode_label}{count_suffix}{chord_suffix} ");
@@ -142,16 +142,32 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PromptProject => "type +project name · Enter toggle · Esc cancel",
         Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
         Mode::PromptFailReason => "optional reason · Enter fail · Esc cancel",
+        Mode::PickProject if app.pick_filtering() => {
+            "type to filter projects · ↑↓/Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
+        }
+        Mode::PickContext if app.pick_filtering() => {
+            "type to filter contexts · ↑↓/Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
+        }
+        Mode::PickStatus if app.pick_filtering() => {
+            "type to filter statuses · ↑↓/Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
+        }
+        Mode::PickSavedFilter if app.pick_filtering() => {
+            "type to filter saved · ↑↓/Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
+        }
         Mode::PickProject => {
-            "j/k or ↑↓ cycle projects · space add more · r rename · Enter keep · Esc clear"
+            "j/k or ↑↓ cycle projects · / filter sidebar · space add more · r rename · Enter keep · Esc clear"
         }
         Mode::PickContext => {
-            "j/k or ↑↓ cycle contexts · space add more · r rename · Enter keep · Esc clear"
+            "j/k or ↑↓ cycle contexts · / filter sidebar · space add more · r rename · Enter keep · Esc clear"
         }
-        Mode::PickStatus => "j/k or ↑↓ cycle statuses · space add more · Enter keep · Esc clear",
+        Mode::PickStatus => {
+            "j/k or ↑↓ cycle statuses · / filter sidebar · space add more · Enter keep · Esc clear"
+        }
         Mode::PromptStatus => "↑↓ pick or type a status · Enter set (empty clears) · Esc cancel",
         Mode::PickDueDate => "j/k ±1 day · J/K next/prev date with tasks · Enter keep · Esc clear",
-        Mode::PickSavedFilter => "j/k or ↑↓ cycle filters · Enter keep · Esc revert",
+        Mode::PickSavedFilter => {
+            "j/k or ↑↓ cycle filters · / filter sidebar · Enter keep · Esc revert"
+        }
         Mode::PromptSaveFilter => "type a filter name · Enter save · Esc cancel",
         Mode::CommandPalette => "type to filter · Enter run · Esc cancel",
         Mode::PickGrouping => "j/k or ↑↓ choose · Enter apply · Esc cancel",

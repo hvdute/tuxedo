@@ -231,7 +231,7 @@ fn collect_tokens(s: &str, sigil: char) -> Vec<String> {
 /// rendering under `hide_unknown_keys`; parsing stays independent.
 ///
 /// `myday` is deliberately absent: it is bookkeeping, hidden in rows; the
-/// MY DAY sidebar section and the `M` view report membership instead. It is
+/// `M` view (and the header's `filter:MY DAY` label) report membership. It is
 /// still parsed (`Task::myday`) and still listed in the detail pane. A legacy
 /// `@today` context on an untouched line renders as an ordinary context.
 pub const KNOWN_KEYS: &[&str] = &["due", "rec", "t", "note"];

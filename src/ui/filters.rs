@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, Filter, FilterSection, FilterTarget, View};
+use crate::app::{App, Filter, FilterSection, FilterTarget, Mode, View, pick_filter_matches};
 use crate::core::filter;
 use crate::theme::{InkStyle, Theme};
 
@@ -18,9 +18,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let mut contexts = app.view_tag_counts(|t| &t.contexts);
     // Fork: failure is recorded on completion, so the live tally drops
     // `@failed` the instant `X` writes it; fold the done-inclusive row in.
-    // My Day membership is a `myday:` value, not a `@today` tag: the MY DAY
-    // section below counts rows by `myday:` directly (list view only — the
-    // archive ignores My Day).
+    // My Day membership is a `myday:` value, not a `@today` tag, and the
+    // sidebar has no My Day section (the `M` view and the header's
+    // `filter:MY DAY` label report it; the archive ignores My Day).
     let archive = app.view() == View::Archive;
     filter::ensure_failed_row(
         if archive {
@@ -31,6 +31,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         &mut contexts,
     );
 
+    // Line of the picker preview row, when a picker is open: the viewport
+    // scrolls to keep it visible (see the `keep_cursor_visible` call below).
+    // `None` outside the pickers, where the previous offset sticks.
+    let mut cursor_line: Option<usize> = None;
     let mut lines: Vec<Line> = Vec::new();
     let mut row_index: Vec<(usize, FilterTarget)> = Vec::new();
     lines.push(line_pad(
@@ -46,13 +50,25 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 lines.push(line_pad(theme, vec![Span::raw(" ")]));
                 lines.push(heading(
                     theme,
-                    " PROJECTS",
+                    &section_label(" PROJECTS", app, Mode::PickProject),
                     theme.filters_projects_heading(),
                 ));
                 if projects.is_empty() {
                     lines.push(hint_row(theme, "+project", theme.project.color));
                 } else {
+                    let mut shown = 0;
                     for (name, count) in &projects {
+                        if app.mode == Mode::PickProject
+                            && !pick_filter_matches(name, app.pick_filter())
+                        {
+                            continue;
+                        }
+                        shown += 1;
+                        if app.mode == Mode::PickProject
+                            && app.pick_current() == Some(name.as_str())
+                        {
+                            cursor_line = Some(lines.len());
+                        }
                         let active = app.filter.projects.contains(name);
                         row_index.push((lines.len(), FilterTarget::Project(name.clone())));
                         lines.push(filter_row(
@@ -64,25 +80,35 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                             theme.project.color,
                         ));
                     }
+                    if shown == 0 {
+                        lines.push(no_match_row(theme));
+                    }
                 }
             }
             FilterSection::Contexts => {
                 lines.push(line_pad(theme, vec![Span::raw(" ")]));
                 lines.push(heading(
                     theme,
-                    " CONTEXTS",
+                    &section_label(" CONTEXTS", app, Mode::PickContext),
                     theme.filters_contexts_heading(),
                 ));
                 if contexts.is_empty() {
                     lines.push(hint_row(theme, "@context", theme.context.color));
                 } else {
+                    let mut shown = 0;
                     for (name, count) in &contexts {
-                        // With My Day on, the MY DAY section below shows
-                        // the `@today` row; don't duplicate it here.
-                        if name == "today" && app.filter().my_day {
+                        if app.mode == Mode::PickContext
+                            && !pick_filter_matches(name, app.pick_filter())
+                        {
                             continue;
                         }
-                        let active = context_is_active(app.filter(), name);
+                        shown += 1;
+                        if app.mode == Mode::PickContext
+                            && app.pick_current() == Some(name.as_str())
+                        {
+                            cursor_line = Some(lines.len());
+                        }
+                        let active = app.filter.contexts.contains(name);
                         row_index.push((lines.len(), FilterTarget::Context(name.clone())));
                         lines.push(filter_row(
                             theme,
@@ -93,34 +119,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                             theme.context.color,
                         ));
                     }
+                    if shown == 0 {
+                        lines.push(no_match_row(theme));
+                    }
                 }
-            }
-            FilterSection::MyDay => {
-                // Fork (D9): today's list as its own section. Hidden in
-                // the archive (My Day membership does not narrow it) and
-                // when nothing is on today's list and the view is off.
-                if app.view() == View::Archive {
-                    continue;
-                }
-                let my_day_count = app
-                    .tasks()
-                    .iter()
-                    .filter(|t| !t.done && t.myday.as_deref() == Some(app.today()))
-                    .count();
-                if !app.filter().my_day && my_day_count == 0 {
-                    continue;
-                }
-                lines.push(line_pad(theme, vec![Span::raw(" ")]));
-                lines.push(heading(theme, " MY DAY", theme.accent));
-                row_index.push((lines.len(), FilterTarget::MyDay));
-                lines.push(filter_row(
-                    theme,
-                    "@",
-                    "today",
-                    my_day_count,
-                    app.filter().my_day,
-                    theme.context.color,
-                ));
             }
             FilterSection::Statuses => {
                 // Board order, literal tags only — the same values `fm`
@@ -130,8 +132,21 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     continue;
                 }
                 lines.push(line_pad(theme, vec![Span::raw(" ")]));
-                lines.push(heading(theme, " STATUSES", theme.accent));
+                lines.push(heading(
+                    theme,
+                    &section_label(" STATUSES", app, Mode::PickStatus),
+                    theme.accent,
+                ));
+                let mut shown = 0;
                 for (name, count) in statuses {
+                    if app.mode == Mode::PickStatus && !pick_filter_matches(name, app.pick_filter())
+                    {
+                        continue;
+                    }
+                    shown += 1;
+                    if app.mode == Mode::PickStatus && app.pick_current() == Some(name) {
+                        cursor_line = Some(lines.len());
+                    }
                     let active = app.filter.statuses.iter().any(|s| s == name);
                     row_index.push((lines.len(), FilterTarget::Status(name.to_string())));
                     lines.push(filter_row(
@@ -143,6 +158,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                         theme.accent.color,
                     ));
                 }
+                if shown == 0 {
+                    lines.push(no_match_row(theme));
+                }
             }
             FilterSection::Saved => {
                 // Saved filters can't be picked in the archive, so hide them there.
@@ -151,10 +169,24 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     continue;
                 }
                 lines.push(line_pad(theme, vec![Span::raw(" ")]));
-                lines.push(heading(theme, " SAVED", theme.filters_saved_heading()));
+                lines.push(heading(
+                    theme,
+                    &section_label(" SAVED", app, Mode::PickSavedFilter),
+                    theme.filters_saved_heading(),
+                ));
                 let today = app.today();
                 let default_filter = Filter::default();
-                for f in saved {
+                let mut shown = 0;
+                for (idx, f) in saved.iter().enumerate() {
+                    if app.mode == Mode::PickSavedFilter
+                        && !pick_filter_matches(&f.name, app.pick_filter())
+                    {
+                        continue;
+                    }
+                    shown += 1;
+                    if app.mode == Mode::PickSavedFilter && idx == app.saved_pick_idx() {
+                        cursor_line = Some(lines.len());
+                    }
                     let active = app.filter().search == f.query;
                     // Same predicate the list view uses, so a saved `due:` query
                     // counts by date range instead of its own literal text.
@@ -175,21 +207,53 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                         theme.filters_saved().color,
                     ));
                 }
+                if shown == 0 {
+                    lines.push(no_match_row(theme));
+                }
             }
         }
     }
 
     app.filters_row_index.replace(row_index);
 
-    let para = Paragraph::new(lines).style(Style::default().bg(theme.panel.color).ink(theme.fg));
+    // Keep the picker preview on screen: stepping `j`/`k` through a list
+    // longer than the terminal scrolls the sidebar with it instead of
+    // stranding the highlighted row below the fold. Outside a picker there
+    // is no cursor row, so the previous offset sticks (clamped to fit).
+    let scroll = super::keep_cursor_visible(
+        app.filters_scroll(),
+        cursor_line,
+        None,
+        area.height,
+        lines.len(),
+    );
+    app.set_filters_scroll(scroll);
+
+    let para = Paragraph::new(lines)
+        .style(Style::default().bg(theme.panel.color).ink(theme.fg))
+        .scroll((scroll, 0));
     frame.render_widget(para, area);
 }
 
-/// True when a context row renders as selected: it is the explicit `@context`
-/// filter, or it is a legacy `@today` while the My Day view is on (that row
-/// is skipped in favour of the MY DAY section then, so this is belt-and-braces).
-fn context_is_active(filter: &Filter, name: &str) -> bool {
-    filter.contexts.iter().any(|c| c == name) || (filter.my_day && name == "today")
+/// Sidebar heading for a section, with ` /filter` appended while that
+/// section's picker is being text-filtered (`/` in `fp`/`fc`/`fm`/`ff`), so
+/// the narrowing in effect is visible where the rows disappear.
+fn section_label(label: &str, app: &App, picker: Mode) -> String {
+    if app.mode == picker && app.pick_filtering() {
+        format!("{label} /{}", app.pick_filter())
+    } else {
+        label.to_string()
+    }
+}
+
+fn no_match_row(theme: &Theme) -> Line<'static> {
+    line_pad(
+        theme,
+        vec![Span::styled(
+            "   no matches",
+            Style::default().ink(theme.dim),
+        )],
+    )
 }
 
 fn filter_row<'a>(
@@ -228,11 +292,11 @@ fn hint_row<'a>(theme: &Theme, token: &'a str, token_color: ratatui::style::Colo
     .style(Style::default().bg(theme.panel.color))
 }
 
-fn heading<'a>(theme: &Theme, label: &'a str, ink: crate::theme::Ink) -> Line<'a> {
+fn heading(theme: &Theme, label: &str, ink: crate::theme::Ink) -> Line<'static> {
     line_pad(
         theme,
         vec![Span::styled(
-            label,
+            label.to_string(),
             Style::default().ink(ink).add_modifier(Modifier::BOLD),
         )],
     )
@@ -247,25 +311,86 @@ fn line_pad<'a>(theme: &Theme, spans: Vec<Span<'a>>) -> Line<'a> {
 mod tests {
     use super::*;
 
-    fn filter(context: Option<&str>, my_day: bool) -> Filter {
-        Filter {
-            contexts: context.into_iter().map(String::from).collect(),
-            my_day,
-            ..Filter::default()
+    fn sidebar_lines(app: &App, height: u16) -> Vec<String> {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(60, height)).expect("terminal");
+        terminal.draw(|f| crate::ui::draw(f, app)).expect("draw");
+        let buf = terminal.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..26)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn picker_preview_below_the_fold_scrolls_the_sidebar() {
+        use crate::app::test_support::build_app;
+        let raw: String = (1..=12)
+            .map(|i| format!("task{i} +proj{i:02} @ctx{i:02}\n"))
+            .collect();
+        let mut app = build_app(&raw);
+        app.enter_pick_context();
+        for _ in 0..11 {
+            app.pick_step(true);
         }
+        assert_eq!(app.filter().contexts, ["ctx12"]);
+        // A 12-row terminal shows only 11 sidebar rows: every +proj row
+        // plus the CONTEXTS heading already push @ctx12 below the fold.
+        let lines = sidebar_lines(&app, 12);
+        let row = lines
+            .iter()
+            .position(|l| l.contains("ctx12"))
+            .expect("previewed context must be scrolled into view");
+        assert_eq!(
+            app.filter_target_at(3, row as u16),
+            Some(FilterTarget::Context("ctx12".into())),
+            "a click on the scrolled-to row must hit that context"
+        );
     }
 
     #[test]
-    fn my_day_selects_the_today_context_row() {
-        assert!(context_is_active(&filter(None, true), "today"));
-        assert!(!context_is_active(&filter(None, true), "home"));
-        assert!(!context_is_active(&filter(None, false), "today"));
+    fn slash_filter_hides_non_matching_context_rows_only() {
+        use crate::app::test_support::build_app;
+        let raw: String = (1..=12)
+            .map(|i| format!("task{i} +proj{i:02} @ctx{i:02}\n"))
+            .collect();
+        let mut app = build_app(&raw);
+        app.enter_pick_context();
+        app.begin_pick_filter();
+        for ch in "ctx1".chars() {
+            app.pick_filter_push(ch);
+        }
+        let lines = sidebar_lines(&app, 30);
+        assert!(
+            lines.iter().any(|l| l.contains("CONTEXTS /ctx1")),
+            "heading shows the active filter: {lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("@ctx10")));
+        assert!(
+            !lines.iter().any(|l| l.contains("@ctx02")),
+            "non-matching contexts are hidden while filtering"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("+proj02")),
+            "other sections stay unfiltered"
+        );
+        assert_eq!(app.filters_scroll(), 0, "content fits: no scroll");
     }
 
     #[test]
-    fn explicit_context_filter_still_selects_its_row_alongside_my_day() {
-        assert!(context_is_active(&filter(Some("home"), true), "home"));
-        assert!(context_is_active(&filter(Some("home"), true), "today"));
-        assert!(!context_is_active(&filter(Some("home"), true), "work"));
+    fn sidebar_has_no_my_day_section() {
+        use crate::app::test_support::build_app;
+        // build_app's "today" is 2026-05-06, so this task is on today's list:
+        // My Day membership is reported by the `M` view/header, not a sidebar
+        // section, so no MY DAY heading (or synthetic today row) renders.
+        let app = build_app("a myday:2026-05-06\nb\n");
+        let lines = sidebar_lines(&app, 30);
+        assert!(
+            !lines.iter().any(|l| l.contains("MY DAY")),
+            "no MY DAY section in the sidebar: {lines:?}"
+        );
     }
 }
