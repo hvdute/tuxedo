@@ -46,10 +46,10 @@ relative_dates = false
 
 # --- List ------------------------------------------------------------------
 
-# Task order: "priority", "due" or "file".
+# Task order: "priority", "due", "file" or "status".
 sort = "priority"
 
-# Grouping: "auto" (follows sort), "none", "priority" or "due". Set with `fg`.
+# Grouping: "auto" (follows sort), "none", "priority", "due" or "status". Set with `fg`.
 group_by = "auto"
 
 # Show completed tasks in the main list.
@@ -199,3 +199,13 @@ search_parent_dirs = false
 # default.
 [link]
 # github = "https://github.com/webstonehq/tuxedo/issues/{}"
+
+# Per-directory overrides: a [dir."<path>"] table applies to todo files in
+# <path> and any directory below it. <path> is absolute or starts with ~; on
+# Windows, quote it as '…' so backslashes aren't read as escapes. Its
+# link.<key> templates replace the global ones of the same key for those
+# files. Tables stack: a deeper matching path applies on top of shallower
+# ones and keeps the keys it doesn't set. None by default.
+# [dir."~/code/project_a"]
+# link.github = "https://github.com/org/project_a/issues/{}"
+# link.jira = "https://jira.example.com/browse/{}"

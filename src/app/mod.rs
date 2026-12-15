@@ -36,6 +36,8 @@ mod visibility;
 #[cfg(test)]
 mod grouping_tests;
 #[cfg(test)]
+mod rewrite_tests;
+#[cfg(test)]
 mod subtask_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -60,7 +62,7 @@ pub use prefs::{Layout, Prefs};
 pub use selection::Selection;
 pub use types::{
     AUTOCOMPLETE_CAP, AddOutcome, Density, FLASH_TTL, Filter, FilterOrder, FilterSection,
-    FilterTarget, GroupBy, LEADER_WINDOW, Mode, SavedFilter, Sort, UNDO_LIMIT, View,
+    FilterTarget, GroupBy, Mode, SavedFilter, Sort, UNDO_LIMIT, View,
 };
 pub use visibility::{GroupKey, Row, TreePos};
 
@@ -175,6 +177,13 @@ pub struct App {
     pub grouping_pick_idx: usize,
     /// Mode to return to when the grouping picker closes (Normal or Settings).
     grouping_pick_prior: Mode,
+    /// Links offered by the `Ctrl-O` picker, in token order. Empty outside
+    /// `Mode::PickLink`.
+    pub(crate) link_pick: Vec<crate::link::Link>,
+    /// Highlighted row in the `Ctrl-O` link picker.
+    pub(crate) link_pick_idx: usize,
+    /// Mode to return to when the link picker closes (Normal or Visual).
+    link_pick_prior: Mode,
     /// Latest known release tag, populated asynchronously by the update
     /// checker. `None` while we haven't heard back (or the check is disabled,
     /// e.g. in tests). The UI compares this against `version::BASE_VERSION` to
@@ -258,10 +267,8 @@ pub struct App {
     pub(crate) detail_token_index: RefCell<Vec<(usize, u16, u16, FilterTarget)>>,
     /// First visible row of the help overlay; see [`App::help_scroll`].
     /// A `Cell` because the renderer clamps it to the content height.
+    /// Help and Settings share it (they never show together).
     help_scroll: Cell<u16>,
-    /// First visible row of the settings overlay; see
-    /// [`App::settings_scroll`]. Same clamp-by-renderer contract.
-    settings_scroll: Cell<u16>,
     /// Width of the add/edit dialog's wrapped input at the last render, so
     /// `↑`/`↓` move between the rows on screen. 0 before the first render.
     pub dialog_input_w: Cell<u16>,
@@ -269,7 +276,7 @@ pub struct App {
     /// the user presses `s` (or invokes "show capture QR" from the
     /// palette). Once bound, the entry stays for the rest of the
     /// session and the overlay just re-displays the saved QR.
-    share: Option<ShareInfo>,
+    share: Option<Share>,
     /// Resolved note settings (base dir, generated-note subdir, custom
     /// template). Relative `note:<path>` tokens resolve under the base
     /// dir; generated notes are created below it. Rebuilt on config
@@ -293,6 +300,9 @@ pub struct App {
     calendar_day: chrono::NaiveDate,
     /// Last change `.` replays; `None` until a repeatable change is made.
     last_change: Option<repeat::Repeatable>,
+    /// Left-pane project/context/saved-filter counts, cached between frames;
+    /// `recompute_visible` invalidates it. See `visibility::SidebarCounts`.
+    pub(crate) sidebar_counts: visibility::SidebarCounts,
 }
 
 impl App {
@@ -372,6 +382,9 @@ impl App {
             collapsed_parents: Vec::new(),
             grouping_pick_idx: 0,
             grouping_pick_prior: Mode::Normal,
+            link_pick: Vec::new(),
+            link_pick_idx: 0,
+            link_pick_prior: Mode::Normal,
             latest_version: None,
             update_check: None,
             saved_filters,
@@ -396,7 +409,6 @@ impl App {
             detail_rect: Cell::new(Rect::default()),
             detail_token_index: RefCell::new(Vec::new()),
             help_scroll: Cell::new(0),
-            settings_scroll: Cell::new(0),
             dialog_input_w: Cell::new(0),
             share: None,
             note_settings,
@@ -406,6 +418,7 @@ impl App {
             theme_pick_orig: 0,
             calendar_day,
             last_change: None,
+            sidebar_counts: Default::default(),
         };
         app.recompute_visible();
         app
@@ -437,42 +450,60 @@ impl App {
         self.recompute_visible();
     }
 
-    /// Idempotent: bind the capture server on first call, then store
-    /// the [`ShareInfo`] so subsequent calls just re-show the overlay.
+    /// Show the capture server, binding one on demand.
     ///
-    /// First-call behavior: when a background `tuxedo serve` is already
-    /// capturing into this file, show its QR instead of binding a second
-    /// server. Otherwise bind via [`serve::start_with_config`] (persisted
-    /// token + port, OS-assigned fallback) and write both back to config so
-    /// phone bookmarks survive across sessions.
+    /// When a background `tuxedo serve` is capturing into this file, show
+    /// its QR instead of binding a second server. That server can stop at
+    /// any time, so it's looked up again on every call; once it's gone the
+    /// TUI binds its own via [`serve::start_with_config`] (persisted token +
+    /// port, OS-assigned fallback) and writes both back to config so phone
+    /// bookmarks survive across sessions. The TUI's own server lives as long
+    /// as the process, so it's reused as is.
     pub fn ensure_share_started(&mut self) -> Result<&ShareInfo, String> {
-        // Two-step to dodge stable's lack of Polonius: do the bind work
-        // first (which needs `&mut self`), then the unconditional final
-        // borrow returns the now-present `ShareInfo`.
-        if self.share.is_none() {
-            let info = self.bind_share()?;
-            self.share = Some(info);
+        self.ensure_share_with(serve::daemon::share_for, Self::start_own_share)
+    }
+
+    /// [`App::ensure_share_started`] with the background-server lookup and
+    /// the in-process bind injected, so tests need no network.
+    fn ensure_share_with(
+        &mut self,
+        background: impl FnOnce(&Path) -> Option<ShareInfo>,
+        start: impl FnOnce(&mut Self) -> Result<ShareInfo, String>,
+    ) -> Result<&ShareInfo, String> {
+        if !matches!(self.share, Some(Share::Own(_))) {
+            let share = match background(&self.file_path) {
+                Some(info) => Share::Background(info),
+                None => {
+                    self.share = None;
+                    Share::Own(start(self)?)
+                }
+            };
+            self.share = Some(share);
         }
         Ok(self
-            .share
-            .as_ref()
+            .share_info()
             .expect("share is Some after the bind branch"))
     }
 
-    fn bind_share(&mut self) -> Result<ShareInfo, String> {
-        if let Some(info) = serve::daemon::share_for(&self.file_path) {
-            return Ok(info);
-        }
+    fn start_own_share(&mut self) -> Result<ShareInfo, String> {
         let info =
             serve::start_with_config(self.file_path.clone()).map_err(|e| format!("{e:#}"))?;
-        if let Err(e) = serve::persist(&info) {
-            self.flash(format!("share config save failed: {e}"));
+        // `persist` keeps an already configured port, so this reads the
+        // user's own `share_port` whichever side of it runs.
+        if let Some(notice) = serve::port_fallback_notice(&info) {
+            self.flash(notice);
+        }
+        match serve::persist(&info) {
+            Ok(()) => self.note_own_config_write(),
+            Err(e) => self.flash(format!("share config save failed: {e}")),
         }
         Ok(info)
     }
 
     pub fn share_info(&self) -> Option<&ShareInfo> {
-        self.share.as_ref()
+        match self.share.as_ref()? {
+            Share::Background(info) | Share::Own(info) => Some(info),
+        }
     }
 
     /// Install the receiver from [`update::spawn_check`](crate::update::spawn_check).
@@ -543,6 +574,17 @@ impl App {
         };
         if let Err(e) = result {
             self.flash(format!("config save failed: {e}"));
+        }
+    }
+
+    /// Record a `Config::save` made outside [`App::save_prefs`] (saved
+    /// filters, share token/port) so its watcher echo keeps the feedback
+    /// flash instead of `config reloaded`. `Config::save` writes
+    /// `Config::path()`, so that is the file recorded; [`Prefs::save_to`]
+    /// records its own destination.
+    fn note_own_config_write(&self) {
+        if let Some(path) = Config::path() {
+            self.prefs.record_own_save(&path);
         }
     }
 
@@ -720,17 +762,6 @@ impl App {
 
     pub fn set_help_scroll(&self, row: u16) {
         self.help_scroll.set(row);
-    }
-
-    /// First visible row of the settings overlay. The renderer clamps it
-    /// to the content, so key handlers may overshoot (e.g. `G` sets
-    /// `u16::MAX`).
-    pub fn settings_scroll(&self) -> u16 {
-        self.settings_scroll.get()
-    }
-
-    pub fn set_settings_scroll(&self, row: u16) {
-        self.settings_scroll.set(row);
     }
 
     /// Screen rect of the last-rendered left sidebar (see `filters_rect`).
@@ -1050,21 +1081,55 @@ impl App {
     /// follows its task to its new line when that line is still there,
     /// unchanged and unique; otherwise the draft is kept but marked stale.
     pub(crate) fn on_reload(&mut self) {
+        self.after_rewrite("file changed on disk — reloaded", true);
+    }
+
+    /// Re-point index-holding UI state after the store replaced its task
+    /// list (a disk reload or an adopted hook rewrite), since any index may
+    /// now name a different task. The selection is dropped; an open edit or
+    /// add-subtask dialog follows its task (see [`Selection::retarget`]) or
+    /// is marked stale; a `+`/`c`/`#`/`m` prompt or the `r` calendar opened
+    /// from Visual for that selection is closed, so its Enter can't land on
+    /// the cursor task or on nothing instead. `reason` names the rewrite in
+    /// the flash; with `announce` unset it's only flashed alongside a closed
+    /// prompt or calendar.
+    fn after_rewrite(&mut self, reason: &str, announce: bool) {
+        let had_selection = !self.selection.is_empty();
         self.selection.clear();
         if self.mode == Mode::Insert
             && (self.selection.editing().is_some() || self.selection.subtask_of().is_some())
         {
-            if self.selection.retarget(self.store.tasks()) {
-                self.flash("file changed on disk — reloaded; draft follows its task");
-            } else {
+            if !self.selection.retarget(self.store.tasks()) {
                 self.flash_stale_draft();
+            } else if announce {
+                self.flash(format!("{reason}; draft follows its task"));
             }
         } else {
             self.selection.exit_edit();
-            self.flash("file changed on disk — reloaded");
+            if had_selection && self.visual_prompt_open() {
+                self.close_prompt();
+                self.flash(format!("{reason}; selection cleared, prompt closed"));
+            } else if had_selection && self.calendar_state().is_some_and(|s| s.bulk) {
+                // The Visual `r` calendar applies to the selection just
+                // dropped; accepting it would reschedule nothing.
+                self.draft_clear();
+                self.mode = Mode::Visual;
+                self.flash(format!("{reason}; selection cleared, reschedule cancelled"));
+            } else if announce {
+                self.flash(reason);
+            }
         }
         self.recompute_visible();
         self.clamp_cursor();
+    }
+
+    /// True while a prompt that applies to the Visual selection is open.
+    fn visual_prompt_open(&self) -> bool {
+        self.prompt_prior == Mode::Visual
+            && matches!(
+                self.mode,
+                Mode::PromptProject | Mode::PromptContext | Mode::PromptStatus | Mode::PromptGithub
+            )
     }
 
     pub(crate) fn flash_stale_draft(&mut self) {
@@ -1083,8 +1148,12 @@ impl App {
 
     /// Surface a [`DrainReport`] from `Store::drain_inbox` as a flash, matching
     /// the wording the inline drain used to emit, and refresh the view when
-    /// tasks were merged.
+    /// tasks were merged. A drain that adopted a disk change first is handled
+    /// like any reload.
     pub(crate) fn apply_drain(&mut self, report: DrainReport) {
+        if report.reloaded {
+            self.on_reload();
+        }
         if report.merged > 0 {
             self.recompute_visible();
             self.clamp_cursor();
@@ -1111,16 +1180,15 @@ impl App {
     /// Run the post-mutation hook for whatever the last key (or inbox drain)
     /// committed. If the hook rewrote the task files the store has already
     /// taken the rewrite in, keeping undo history and without the "file
-    /// changed on disk" flash; refresh the view and drop the selection, whose
-    /// indices may now point at different tasks. A failed hook only flashes.
+    /// changed on disk" flash; refresh the view and re-point index-holding
+    /// state, which may now name different tasks (see
+    /// [`App::after_rewrite`]). A failed hook only flashes.
     pub fn run_pending_hook(&mut self) {
         let Some(run) = self.store.run_pending_hook() else {
             return;
         };
         if run.adopted {
-            self.selection.clear();
-            self.recompute_visible();
-            self.clamp_cursor();
+            self.after_rewrite("hook rewrote tasks", false);
         }
         if run.report.failed() {
             self.flash(run.report.diagnostic());
@@ -1138,9 +1206,15 @@ impl App {
         );
         self.store
             .set_track_updated(new_cfg.track_updated.unwrap_or(false));
+        // Fork: keep `default_status` stamped onto new tasks across reloads.
         self.store
             .set_default_status(new_cfg.default_status.clone());
+        // The own-save hash is content-based, so it stays valid across the
+        // rebuild: a second queued watcher signal echoing the same save
+        // must still read as ours.
+        let saved_hash = self.prefs.take_saved_hash();
         self.prefs = Prefs::from_config(new_cfg.clone());
+        self.prefs.set_saved_hash(saved_hash);
         self.saved_filters = new_cfg
             .filters
             .iter()
@@ -1172,7 +1246,12 @@ impl App {
     /// Keep the reconcile outcome available to input dispatch: a failed read
     /// blocks persistence, but must not block local draft editing or cancel.
     /// Successful reloads still invalidate row identities and consume the key.
+    /// On the welcome screen no todo.txt has been chosen yet, so nothing is
+    /// reconciled and no inbox is drained into the placeholder path.
     pub fn poll_external_changes(&mut self) -> Reconcile {
+        if self.mode == Mode::Welcome {
+            return Reconcile::Unchanged;
+        }
         let reconcile = self.store.reconcile();
         match reconcile {
             Reconcile::Reloaded => self.on_reload(),
@@ -1192,4 +1271,12 @@ impl App {
         }
         reconcile
     }
+}
+
+/// Where the share overlay's capture server runs.
+enum Share {
+    /// A background `tuxedo serve`; it may stop at any time.
+    Background(ShareInfo),
+    /// This process's own server, alive as long as the TUI.
+    Own(ShareInfo),
 }

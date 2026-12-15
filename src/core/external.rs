@@ -1,7 +1,44 @@
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
+
 use super::Store;
 use super::outcome::{DrainReport, Reconcile};
-use crate::hooks::HookEvent;
+use crate::hooks::{self, BeforeHookError, HookEvent};
 use crate::{inbox, todo};
+
+/// After the `before_mutation` hook fails to run on a capture, how long the
+/// drain leaves the staged captures alone (unless the inbox, the staging
+/// file or the hook changes first). Each attempt can block for the hook's
+/// whole timeout, and drains run on every idle tick and key press.
+const HOOK_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
+
+/// With a `before_mutation` hook, the most captures one drain pass guards
+/// (one hook run each); the rest stay staged for the next pass, so a huge
+/// capture can't block the caller for thousands of hook runs.
+const MAX_GUARDED_CAPTURES: usize = 100;
+
+/// Length and modification time of a file, to notice it changed.
+type FileStamp = Option<(u64, Option<SystemTime>)>;
+
+fn stamp(path: &Path) -> FileStamp {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()))
+}
+
+/// A drain held back after its before hook failed to run.
+struct Backoff {
+    staging: PathBuf,
+    hook: PathBuf,
+    until: Instant,
+    inbox: FileStamp,
+    staged: FileStamp,
+}
+
+/// Per staging file, process-wide: the headless server opens a fresh store
+/// every tick, so the store itself can't remember the failure.
+static BACKOFFS: Mutex<Vec<Backoff>> = Mutex::new(Vec::new());
 
 impl Store {
     /// Reconcile in-memory tasks against the todo file on disk. Mutators call
@@ -40,6 +77,7 @@ impl Store {
             return false;
         }
         self.tasks = todo::parse_file(&on_disk);
+        super::archive::adopt_eol(&mut self.eol, &on_disk);
         self.last_disk = on_disk;
         true
     }
@@ -47,25 +85,91 @@ impl Store {
     /// Merge any sibling `inbox.txt` (or recovered staging file from a previous
     /// interrupted drain) into `todo.txt`. Each line is run through the
     /// natural-language pipeline; invalid lines are skipped and counted. The
-    /// returned [`DrainReport`] tells the caller what happened so it can render
-    /// a message — the core never flashes.
+    /// `before_mutation` hook guards each capture on its own: vetoed ones are
+    /// moved to [`inbox::rejected_path_for`], and a hook that fails to run
+    /// leaves everything staged for the next drain. Right before writing, the
+    /// todo file is reconciled with disk under the inbox lock, so a change made
+    /// since the caller last looked (say, while a hook ran) is adopted and the
+    /// captures are appended to it rather than overwriting it. The returned
+    /// [`DrainReport`] tells the caller what happened so it can render a
+    /// message — the core never flashes.
     pub fn drain_inbox(&mut self) -> DrainReport {
-        let staging = inbox::staging_path_for(&self.file_path);
-        let inbox_path = inbox::path_for(&self.file_path);
-        let err = |msg: String| DrainReport {
-            error: Some(msg),
-            ..Default::default()
-        };
-
         // Fast path: if neither the inbox nor a recovered staging file
         // exists, there's nothing to drain — skip the lock entirely so the
         // common case (no capture activity) doesn't litter a lock file next
         // to todo.txt. A POST that creates inbox.txt between this check and
         // the next tick is benign: it takes the lock itself when appending,
         // and the next drain picks the line up.
-        if !inbox_path.exists() && !staging.exists() {
+        if !inbox::path_for(&self.file_path).exists()
+            && !inbox::staging_path_for(&self.file_path).exists()
+        {
             return DrainReport::default();
         }
+        if self.drain_backing_off() {
+            return DrainReport::default();
+        }
+        let cap = if self.hooks.before_mutation.is_some() {
+            MAX_GUARDED_CAPTURES
+        } else {
+            usize::MAX
+        };
+        // Take the store's write lock before the inbox lock, the order every
+        // writer uses. The drain reconciles todo.txt itself under the lock,
+        // adopting a change instead of aborting on it.
+        match self.with_write_lock_unverified(|store| Ok(store.drain_staged(cap))) {
+            Ok(report) => report,
+            Err(e) => DrainReport {
+                error: Some(format!("todo lock failed: {e}")),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// True while a recent hook failure holds the drain back: the same
+    /// before hook failed less than [`HOOK_FAILURE_BACKOFF`] ago and neither
+    /// the inbox nor the staging file changed since. Forgets the failure
+    /// once it no longer applies.
+    fn drain_backing_off(&self) -> bool {
+        let staging = inbox::staging_path_for(&self.file_path);
+        let mut backoffs = BACKOFFS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(i) = backoffs.iter().position(|b| b.staging == staging) else {
+            return false;
+        };
+        let b = &backoffs[i];
+        let holding = self.hooks.before_mutation.as_ref() == Some(&b.hook)
+            && Instant::now() < b.until
+            && stamp(&inbox::path_for(&self.file_path)) == b.inbox
+            && stamp(&staging) == b.staged;
+        if !holding {
+            backoffs.swap_remove(i);
+        }
+        holding
+    }
+
+    /// Remember that `hook` failed to run for the captures staged now.
+    fn back_off_drain(&self, hook: PathBuf) {
+        let staging = inbox::staging_path_for(&self.file_path);
+        let backoff = Backoff {
+            inbox: stamp(&inbox::path_for(&self.file_path)),
+            staged: stamp(&staging),
+            until: Instant::now() + HOOK_FAILURE_BACKOFF,
+            hook,
+            staging,
+        };
+        let mut backoffs = BACKOFFS.lock().unwrap_or_else(|e| e.into_inner());
+        backoffs.retain(|b| b.staging != backoff.staging);
+        backoffs.push(backoff);
+    }
+
+    /// [`Store::drain_inbox`] past its fast path. Merges at most `cap`
+    /// captures; the rest stay staged for the next pass.
+    fn drain_staged(&mut self, cap: usize) -> DrainReport {
+        let staging = inbox::staging_path_for(&self.file_path);
+        let inbox_path = inbox::path_for(&self.file_path);
+        let err = |msg: String| DrainReport {
+            error: Some(msg),
+            ..Default::default()
+        };
 
         // Coordinate with `tuxedo serve`'s POST handler (and other tuxedo
         // instances). The lock spans the rename + read + cleanup.
@@ -95,15 +199,24 @@ impl Store {
             Err(e) => return err(format!("inbox read failed: {e}")),
         };
 
-        // Step 2: parse each non-empty, non-comment line. Today is re-parsed
-        // from the snapshot so relative dates resolve at merge time.
+        // Step 2: parse each non-empty, non-comment line, up to `cap`
+        // captures. Today is re-parsed from the snapshot so relative dates
+        // resolve at merge time.
         let today = match chrono::NaiveDate::parse_from_str(&self.today, "%Y-%m-%d") {
             Ok(d) => d,
             Err(_) => return err("inbox: invalid today date".to_string()),
         };
         let mut new_tasks: Vec<todo::Task> = Vec::new();
         let mut skipped = 0usize;
-        for line in staging_body.lines() {
+        // What stays staged for the next pass once `cap` is reached.
+        let mut rest = "";
+        let mut offset = 0;
+        for line in staging_body.split_inclusive('\n') {
+            if new_tasks.len() == cap {
+                rest = &staging_body[offset..];
+                break;
+            }
+            offset += line.len();
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
@@ -116,47 +229,120 @@ impl Store {
 
         // Nothing parseable — drop staging without recording undo.
         if new_tasks.is_empty() {
-            if let Err(e) = std::fs::remove_file(&staging) {
+            if let Err(e) = finish_staging(&staging, rest) {
                 return err(format!("inbox cleanup failed: {e}"));
             }
             return DrainReport {
-                merged: 0,
                 skipped,
-                error: None,
+                ..Default::default()
             };
         }
 
-        // A vetoed batch is dropped, like unparseable lines: keeping it in
-        // staging would re-run the hook and re-flash on every tick.
-        if let Err(e) = self.pre_commit(HookEvent::Create, new_tasks.iter().map(|t| t.raw.as_str()))
-        {
-            let _ = std::fs::remove_file(&staging);
-            return err(e.to_string());
+        // Step 3: guard each capture. A veto rejects only that capture; a hook
+        // that couldn't run says nothing about any of them, so everything
+        // stays staged, and the drain backs off before trying again.
+        let mut accepted = Vec::with_capacity(new_tasks.len());
+        let mut rejected = Vec::new();
+        let mut veto_reason = String::new();
+        for task in new_tasks {
+            match self.guard_capture(&task.raw) {
+                Ok(()) => accepted.push(task),
+                Err(BeforeHookError::Vetoed(reason)) => {
+                    rejected.push(task.raw);
+                    veto_reason = reason;
+                }
+                Err(BeforeHookError::Failed(reason)) => {
+                    if let Some(hook) = self.hooks.before_mutation.clone() {
+                        self.back_off_drain(hook);
+                    }
+                    return err(format!(
+                        "before_mutation hook failed: {reason}; inbox kept for retry"
+                    ));
+                }
+            }
         }
 
-        // Step 3: append and persist atomically as one undo step. A failed
-        // write rolls the append back; staging stays for the next retry.
-        let merged = new_tasks.len();
-        if let Err(e) = self.commit(HookEvent::Create, |store| {
-            store.tasks.extend(new_tasks);
-            Ok(())
-        }) {
-            return err(format!("inbox {e}"));
-        }
-
-        // Step 4: only after the write succeeds, delete staging.
-        if let Err(e) = std::fs::remove_file(&staging) {
-            return DrainReport {
-                merged,
-                skipped,
-                error: Some(format!("inbox cleanup failed: {e}")),
-            };
-        }
-        DrainReport {
+        // Step 4: adopt whatever todo.txt holds now. The caller's view may
+        // predate a write made since (e.g. while the hooks ran); committing
+        // it blindly would overwrite that write.
+        let reloaded = match self.reconcile() {
+            Reconcile::Unchanged => false,
+            Reconcile::Reloaded => true,
+            Reconcile::ReadError => {
+                return err(format!(
+                    "inbox: could not read {}; captures kept for retry",
+                    self.file_path.display()
+                ));
+            }
+        };
+        let report = |merged: usize, error: Option<String>| DrainReport {
             merged,
             skipped,
-            error: None,
+            error,
+            reloaded,
+        };
+
+        // Step 5: keep vetoed captures out of the way but not lost.
+        let vetoed = (!rejected.is_empty()).then(|| {
+            format!(
+                "blocked by hook: {veto_reason} ({} kept in {})",
+                rejected.len(),
+                inbox::REJECTED_FILENAME
+            )
+        });
+        if !rejected.is_empty()
+            && let Err(e) = inbox::append_rejected(&self.file_path, &rejected)
+        {
+            return report(
+                0,
+                Some(format!("inbox: saving vetoed captures failed: {e}")),
+            );
         }
+
+        // Step 6: append and persist atomically as one undo step. A failed
+        // write rolls the append back; staging stays for the next retry.
+        let merged = accepted.len();
+        if merged > 0
+            && let Err(e) = self.commit(HookEvent::Create, |store| {
+                store.tasks.extend(accepted);
+                Ok(())
+            })
+        {
+            return report(0, Some(format!("inbox {e}")));
+        }
+
+        // Step 7: only after the write succeeds, drop the merged captures
+        // from staging.
+        if let Err(e) = finish_staging(&staging, rest) {
+            return report(merged, Some(format!("inbox cleanup failed: {e}")));
+        }
+        report(merged, vetoed)
+    }
+
+    /// Ask the `before_mutation` hook whether one inbox capture may be
+    /// created. Unlike [`Store::pre_commit`] it tells a veto apart from a
+    /// hook that could not run.
+    fn guard_capture(&self, line: &str) -> Result<(), BeforeHookError> {
+        let Some(script) = &self.hooks.before_mutation else {
+            return Ok(());
+        };
+        let Some(context) = super::hook_context(&self.file_path, self.archive.path()) else {
+            return Err(BeforeHookError::Failed(format!(
+                "could not start {}",
+                script.display()
+            )));
+        };
+        hooks::run_before(HookEvent::Create, script, &context, format!("{line}\n"))
+    }
+}
+
+/// Done with the merged part of the staging file: delete it, or keep only
+/// `rest` (the captures past this pass's cap) staged.
+fn finish_staging(staging: &Path, rest: &str) -> std::io::Result<()> {
+    if rest.trim().is_empty() {
+        std::fs::remove_file(staging)
+    } else {
+        todo::write_atomic(staging, rest)
     }
 }
 
@@ -422,5 +608,136 @@ mod tests {
         assert_eq!(store.drain_inbox().merged, 2);
         assert_eq!(store.history.len(), 2);
         assert!(!dir.join("inbox.txt.tuxedo-staging").exists());
+    }
+
+    #[test]
+    fn drain_keeps_a_todo_change_made_after_the_store_last_looked() {
+        let (mut store, dir, todo_path) = build_store_with_dir("a\n");
+        // Another tuxedo (or an editor) writes after our last reconcile.
+        std::fs::write(&todo_path, "a\nb\n").unwrap();
+        std::fs::write(dir.join("inbox.txt"), "captured\n").unwrap();
+        let report = store.drain_inbox();
+        assert_eq!(report.merged, 1);
+        assert!(report.reloaded);
+        assert!(report.error.is_none());
+        let on_disk = std::fs::read_to_string(&todo_path).unwrap();
+        assert!(on_disk.starts_with("a\nb\n"), "{on_disk}");
+        assert!(on_disk.contains("captured"), "{on_disk}");
+        assert_eq!(store.tasks().len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_veto_rejects_only_the_vetoed_capture() {
+        let (mut store, dir, todo_path) = build_store_with_dir("a\n");
+        let guard =
+            crate::hooks::write_test_script(&dir, "if grep -q bad; then echo nope >&2; exit 1; fi");
+        store.set_hooks(HookConfig {
+            before_mutation: Some(guard),
+            ..Default::default()
+        });
+        std::fs::write(dir.join("inbox.txt"), "good one\nbad one\n").unwrap();
+        let report = store.drain_inbox();
+        assert_eq!(report.merged, 1);
+        let error = report.error.expect("veto reported");
+        assert!(error.contains("nope"), "{error}");
+        let on_disk = std::fs::read_to_string(&todo_path).unwrap();
+        assert!(on_disk.contains("good one"), "{on_disk}");
+        assert!(!on_disk.contains("bad one"), "{on_disk}");
+        let rejected = std::fs::read_to_string(dir.join(inbox::REJECTED_FILENAME)).unwrap();
+        assert!(rejected.contains("bad one"), "{rejected}");
+        assert!(!rejected.contains("good one"), "{rejected}");
+        assert!(!dir.join(inbox::STAGING_FILENAME).exists());
+    }
+
+    #[test]
+    fn drain_keeps_staging_when_the_guard_cannot_run() {
+        let (mut store, dir, todo_path) = build_store_with_dir("a\n");
+        store.set_hooks(HookConfig {
+            before_mutation: Some(dir.join("missing-hook")),
+            ..Default::default()
+        });
+        std::fs::write(dir.join("inbox.txt"), "one\ntwo\n").unwrap();
+        let report = store.drain_inbox();
+        assert_eq!(report.merged, 0);
+        let error = report.error.expect("failure reported");
+        assert!(error.contains("kept for retry"), "{error}");
+        assert_eq!(std::fs::read_to_string(&todo_path).unwrap(), "a\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(inbox::STAGING_FILENAME)).unwrap(),
+            "one\ntwo\n"
+        );
+        assert!(!dir.join(inbox::REJECTED_FILENAME).exists());
+
+        // Once the hook can run again, the staged captures merge.
+        store.set_hooks(HookConfig::default());
+        assert_eq!(store.drain_inbox().merged, 2);
+        assert!(!dir.join(inbox::STAGING_FILENAME).exists());
+    }
+
+    #[test]
+    fn drain_backs_off_after_the_guard_cannot_run() {
+        let (mut store, dir, todo_path) = build_store_with_dir("a\n");
+        store.set_hooks(HookConfig {
+            before_mutation: Some(dir.join("missing-hook")),
+            ..Default::default()
+        });
+        std::fs::write(dir.join("inbox.txt"), "one\n").unwrap();
+        let report = store.drain_inbox();
+        assert!(report.error.is_some_and(|e| e.contains("kept for retry")));
+        // Within the backoff nothing is retried: no hook run, no report.
+        assert!(store.drain_inbox().is_noop());
+        assert!(store.drain_inbox().is_noop());
+
+        // A new capture is worth another try right away.
+        std::fs::write(dir.join("inbox.txt"), "two\n").unwrap();
+        let report = store.drain_inbox();
+        assert!(report.error.is_some_and(|e| e.contains("kept for retry")));
+        assert!(store.drain_inbox().is_noop());
+        assert_eq!(std::fs::read_to_string(&todo_path).unwrap(), "a\n");
+
+        // So is a changed hook; nothing staged was lost meanwhile.
+        store.set_hooks(HookConfig::default());
+        assert_eq!(store.drain_inbox().merged, 1);
+        assert_eq!(store.drain_inbox().merged, 1);
+        let on_disk = std::fs::read_to_string(&todo_path).unwrap();
+        assert!(
+            on_disk.contains("one") && on_disk.contains("two"),
+            "{on_disk}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guarded_drain_merges_at_most_cap_captures_per_pass() {
+        let (mut store, dir, todo_path) = build_store_with_dir("a\n");
+        let guard = crate::hooks::write_test_script(&dir, r#"echo run >> "$TUXEDO_ROOT/runs""#);
+        store.set_hooks(HookConfig {
+            before_mutation: Some(guard),
+            ..Default::default()
+        });
+        std::fs::write(dir.join("inbox.txt"), "one\n\n# note\ntwo\nthree\n").unwrap();
+        let report = store
+            .with_write_lock_unverified(|s| Ok(s.drain_staged(2)))
+            .unwrap();
+        assert_eq!(report.merged, 2);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(inbox::STAGING_FILENAME)).unwrap(),
+            "three\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("runs"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+
+        assert_eq!(store.drain_inbox().merged, 1);
+        assert!(!dir.join(inbox::STAGING_FILENAME).exists());
+        let on_disk = std::fs::read_to_string(&todo_path).unwrap();
+        assert_eq!(on_disk.lines().count(), 4, "{on_disk}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

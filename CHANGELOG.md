@@ -7,9 +7,25 @@ the commits in each tag.
 ## [Unreleased] — 2026-12-09
 
 Upstream integration build (not published): merges `webstonehq/tuxedo`
-through PR #239 (2026-12-09) into the fork. Upstream features below are new
-to the fork; fork features from the entry below are carried over onto the
-new upstream systems, with behaviour changes called out under Changed.
+through PR #239 (2026-12-09) into the fork, then follows upstream to
+`4f6ad86` (release 2026.12.1, PRs #240–#254). Upstream features below are
+new to the fork; fork features from the entry below are carried over onto
+the new upstream systems, with behaviour changes called out under Changed.
+
+### Added (upstream, 2026.12.1 sync)
+
+- **Link picker**: `Ctrl-O` on a task with several links opens a chooser
+  instead of grabbing the first one.
+- **Per-directory config**: `[dir."<path>"]` tables override `link.*`
+  templates for todo files under that path.
+- **Safer writes**: todo.txt writes are fsynced and guarded by an advisory
+  lock, failed mutations roll back instead of leaving partial files, config
+  saves preserve comments and unknown keys, and the phone-capture server
+  validates and bounds its inputs.
+- **Fixes**: natural-language date parsing no longer invents dates or eats
+  words, CLI output/exit codes are accurate for partial failures, vdir sync
+  no longer mass-deletes or drops remote rules, and config hot-reload keeps
+  the pending own-save hash.
 
 ### Added (upstream)
 

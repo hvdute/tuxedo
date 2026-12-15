@@ -3,11 +3,13 @@
 //! returned outcome to a flash message and refreshes the visible cache/cursor.
 //! All task logic (recurrence, persistence, reconciliation) lives in the store.
 
+use super::flash::store_error_message;
 use super::repeat::{Repeatable, StatusMove, TaskEdit};
 use super::types::{AddOutcome, Mode, Sort, View};
 use super::{App, Prefs};
 use crate::core::AddOutcome as CoreAdd;
 use crate::core::filter::status_slug;
+use crate::core::outcome::Reconcile;
 use crate::core::{
     ArchiveDeleteOutcome, ArchiveOutcome, CompleteOutcome, DeleteOutcome, EditOutcome, MoveOutcome,
     PriorityOutcome, RenameOutcome, SubtaskOutcome, TagOutcome, UnarchiveOutcome, UndoOutcome,
@@ -309,8 +311,8 @@ impl App {
         // parser extracted anything structured, rewrite the draft to canonical
         // todo.txt and bail before saving — the user's *next* Enter saves the
         // now-canonical form through the store.
-        if nl::looks_like_natural_language(&text)
-            && let Ok(today) = chrono::NaiveDate::parse_from_str(self.store.today(), "%Y-%m-%d")
+        if let Ok(today) = chrono::NaiveDate::parse_from_str(self.store.today(), "%Y-%m-%d")
+            && nl::looks_like_natural_language(&text, today)
             && let Some(parsed) = nl::try_parse(&text, today)
         {
             let canonical = nl::format_as_todo_txt(&parsed);
@@ -416,24 +418,66 @@ impl App {
         }
     }
 
-    /// Apply the result of an external `E` edit to task `idx`. Editor
-    /// failures (no editor, spawn error, non-zero exit, multi-line or empty
-    /// result) leave the file untouched and are flashed.
-    pub fn finish_editor_edit(&mut self, idx: usize, result: anyhow::Result<Option<String>>) {
-        match result {
-            Ok(Some(new_raw)) => match self.store.edit_line(idx, &new_raw) {
-                EditOutcome::Saved { abs } => {
-                    self.flash("saved");
-                    self.after_mutation(abs);
+    /// Apply the result of an external `E` edit of task `idx`, whose line
+    /// was `raw` when the editor opened. Editor failures (no editor, spawn
+    /// error, non-zero exit, multi-line or empty result) leave the file
+    /// untouched and are flashed. When the edited text can't be saved (file
+    /// changed on disk, hook veto, write error, task gone) it is never
+    /// dropped: it reopens in the in-app edit dialog, which follows the task
+    /// across a reload like a dialog that was open all along.
+    pub fn finish_editor_edit(
+        &mut self,
+        idx: usize,
+        raw: String,
+        result: anyhow::Result<Option<String>>,
+    ) {
+        let new_raw = match result {
+            Ok(Some(new_raw)) => new_raw,
+            Ok(None) => return self.flash("no changes"),
+            Err(e) => return self.flash(format!("{e:#}")),
+        };
+        match self.store.edit_line(idx, &new_raw) {
+            EditOutcome::Saved { abs } => {
+                self.flash("saved");
+                self.after_mutation(abs);
+            }
+            EditOutcome::Empty => self.flash("task text cannot be empty"),
+            EditOutcome::OutOfRange | EditOutcome::TermNotFound => {
+                self.reopen_editor_text(None, new_raw);
+                self.flash("task no longer exists; edit kept as a new task");
+            }
+            EditOutcome::Aborted(Reconcile::Reloaded) => {
+                self.on_reload();
+                self.reopen_editor_text(Some((idx, raw)), new_raw);
+                if self.selection.retarget(self.store.tasks()) {
+                    self.flash("file changed on disk — reloaded; edit kept, Enter saves it");
+                } else {
+                    self.flash_stale_draft();
                 }
-                EditOutcome::Empty => self.flash("task text cannot be empty"),
-                EditOutcome::OutOfRange | EditOutcome::TermNotFound => {}
-                EditOutcome::Aborted(r) => self.handle_reconcile_abort(r),
-                EditOutcome::Error(e) => self.flash_store_error("invalid", e),
-            },
-            Ok(None) => self.flash("no changes"),
-            Err(e) => self.flash(format!("{e:#}")),
+            }
+            EditOutcome::Aborted(_) => {
+                self.reopen_editor_text(Some((idx, raw)), new_raw);
+                self.flash("read failed; draft kept");
+            }
+            EditOutcome::Error(e) => {
+                self.reopen_editor_text(Some((idx, raw)), new_raw);
+                self.flash(format!(
+                    "{}; edit kept",
+                    store_error_message("save failed", e)
+                ));
+            }
         }
+    }
+
+    /// Open the in-app dialog in Insert mode on `text`: an edit of task
+    /// `target.0` (whose line was `target.1`), or with no target a new task.
+    fn reopen_editor_text(&mut self, target: Option<(usize, String)>, text: String) {
+        match target {
+            Some((idx, raw)) => self.selection.enter_edit(idx, raw),
+            None => self.selection.exit_edit(),
+        }
+        self.draft_set_insert(text);
+        self.mode = Mode::Insert;
     }
 
     /// The `status:` rewrite that keeps `done_status` in step with `x` on
@@ -469,42 +513,48 @@ impl App {
     /// `m` prompt submit: set the status to `input` (slugged), or remove the
     /// tag when `input` is blank, on the cursor task or the Visual
     /// selection. A value the board doesn't know yet becomes its last
-    /// column and is saved to the config.
+    /// column and is saved to the config, once the move went through.
     pub fn set_status_from_prompt(&mut self, input: &str) {
         let value = status_slug(input);
         let value = (!value.is_empty()).then_some(value);
-        if let Some(v) = &value
+        if self.status_move(StatusMove::Set(value.clone()))
+            && let Some(v) = &value
             && self.prefs.add_status(v)
         {
             self.save_prefs();
         }
-        self.status_move(StatusMove::Set(value));
     }
 
-    fn status_move(&mut self, mv: StatusMove) {
+    /// True when the move went through.
+    fn status_move(&mut self, mv: StatusMove) -> bool {
         if self.bulk_active() {
-            self.move_status_selected(mv);
-            return;
+            return self.move_status_selected(mv);
         }
         let Some(abs) = self.cur_abs() else {
-            return;
+            return false;
         };
-        self.move_status(abs, mv);
+        self.move_status(abs, mv)
     }
 
-    /// Apply `mv` to task `abs` and record it for `.`.
-    pub(super) fn move_status(&mut self, abs: usize, mv: StatusMove) {
+    /// Apply `mv` to task `abs` and record it for `.`. True when the line
+    /// was written.
+    pub(super) fn move_status(&mut self, abs: usize, mv: StatusMove) -> bool {
         let Some(task) = self.store.tasks().get(abs) else {
-            return;
+            return false;
         };
         let columns = self.status_columns();
         match mv.target(&self.prefs.statuses, &columns, task) {
             Ok(value) => {
-                if self.apply_status(abs, value) {
+                let written = self.apply_status(abs, value);
+                if written {
                     self.record_change(Repeatable::Status(mv));
                 }
+                written
             }
-            Err(msg) => self.flash(msg),
+            Err(msg) => {
+                self.flash(msg);
+                false
+            }
         }
     }
 
@@ -805,16 +855,24 @@ impl App {
         }
     }
 
-    /// `Ctrl-O`: queue the current task's first link (see [`crate::link`])
-    /// for the system opener. A `github:` tag without a `link.github`
-    /// template flashes how to configure one instead.
+    /// `Ctrl-O`: queue the current task's link (see [`crate::link`]) for the
+    /// system opener. Several links open the link picker instead. A `github:`
+    /// tag without a `link.github` template flashes how to configure one.
     pub fn open_link_for_current(&mut self) {
         let Some(task) = self.cur_task() else {
             return;
         };
-        if let Some(url) = link::find(&task.raw, &self.prefs.link_templates) {
-            self.flash(format!("opening {url}"));
-            self.queue_link(url);
+        let templates = self.prefs.link_templates_for(&self.file_path);
+        let mut links = link::all(&task.raw, &templates);
+        if links.len() > 1 {
+            self.link_pick = links;
+            self.link_pick_idx = 0;
+            self.link_pick_prior = self.mode;
+            self.mode = Mode::PickLink;
+        } else if let Some(l) = links.pop() {
+            self.open_url(l.url);
+        } else if let Some(msg) = link::refusal(&task.raw, &templates) {
+            self.flash(msg);
         } else if link::has_tag(&task.raw, link::GITHUB_KEY) {
             self.flash(format!(
                 "add link.{} = https://github.com/OWNER/REPO/issues/{{}} to config.toml",
@@ -823,6 +881,44 @@ impl App {
         } else {
             self.flash("no link on this task");
         }
+    }
+
+    fn open_url(&mut self, url: String) {
+        self.flash(format!("opening {url}"));
+        self.queue_link(url);
+    }
+
+    pub fn pick_link_step(&mut self, forward: bool) {
+        let n = self.link_pick.len();
+        if n == 0 {
+            return;
+        }
+        self.link_pick_idx = if forward {
+            (self.link_pick_idx + 1) % n
+        } else {
+            (self.link_pick_idx + n - 1) % n
+        };
+    }
+
+    /// Open the highlighted link and close the picker.
+    pub fn pick_link_accept(&mut self) {
+        self.pick_link_open(self.link_pick_idx);
+    }
+
+    /// Open the link at row `idx` (0-based) and close the picker. Out of
+    /// range is ignored so a stray digit keeps the picker open.
+    pub fn pick_link_open(&mut self, idx: usize) {
+        if idx >= self.link_pick.len() {
+            return;
+        }
+        let url = std::mem::take(&mut self.link_pick).swap_remove(idx).url;
+        self.mode = self.link_pick_prior;
+        self.open_url(url);
+    }
+
+    pub fn pick_link_cancel(&mut self) {
+        self.link_pick.clear();
+        self.mode = self.link_pick_prior;
     }
 
     pub fn undo(&mut self) {
@@ -935,7 +1031,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use crate::app::{
-        WeekStart,
+        App, Mode, WeekStart,
         test_support::{build_app, build_app_with_config, test_path},
     };
     use crate::config::Config;
@@ -1074,6 +1170,34 @@ mod tests {
             build_app_with_config("a status:two\nb status:zz\n", board(&["one", "two"], None));
         app.step_status(true);
         assert_eq!(app.tasks()[0].raw, "a status:zz");
+    }
+
+    #[test]
+    fn refused_status_move_leaves_config_columns_alone() {
+        let mut app = build_app_with_config(
+            "a\nx 2026-05-01 2026-05-01 b\n",
+            board(&["todo", "done"], Some("done")),
+        );
+        app.prefs.show_done = true;
+        app.recompute_visible();
+        app.mode = Mode::Visual;
+        app.selection.toggle(0);
+        app.selection.toggle(1);
+        // Moving the done task out of the done column would reopen it.
+        app.set_status_from_prompt("later");
+        assert_eq!(
+            app.flash_active(),
+            Some("selection would complete or reopen tasks: use x")
+        );
+        assert_eq!(app.prefs.statuses.order, ["todo", "done"]);
+        let config = app.config_path.clone().expect("config path");
+        assert!(!config.exists(), "nothing saved for a refused move");
+
+        // No cursor task to move: nothing written, nothing saved.
+        let mut app = build_app_with_config("", board(&["todo"], None));
+        app.set_status_from_prompt("later");
+        assert_eq!(app.prefs.statuses.order, ["todo"]);
+        assert!(!app.config_path.clone().expect("config path").exists());
     }
 
     #[test]
@@ -1235,11 +1359,37 @@ mod tests {
             )],
             ..Config::default()
         };
-        let mut app = build_app_with_config("fix crash github:123 https://other.example\n", cfg);
+        let mut app = build_app_with_config("fix crash github:123\n", cfg);
         app.open_link_for_current();
         assert_eq!(
             app.take_pending_link().as_deref(),
             Some("https://github.com/webstonehq/tuxedo/issues/123")
+        );
+    }
+
+    #[test]
+    fn open_link_uses_the_dir_entry_covering_the_todo_file() {
+        let dir = |path: String, url: &str| crate::config::DirConfig {
+            path,
+            link_templates: vec![("github".into(), url.into())],
+        };
+        // Test todo files live directly in the temp dir.
+        let cfg = Config {
+            link_templates: vec![("github".into(), "https://g/global/{}".into())],
+            dirs: vec![
+                dir(
+                    std::env::temp_dir().to_string_lossy().into_owned(),
+                    "https://g/tmp/{}",
+                ),
+                dir("/nonexistent-tuxedo-dir".into(), "https://g/other/{}"),
+            ],
+            ..Config::default()
+        };
+        let mut app = build_app_with_config("fix crash github:123\n", cfg);
+        app.open_link_for_current();
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://g/tmp/123")
         );
     }
 
@@ -1257,6 +1407,78 @@ mod tests {
         app.open_link_for_current();
         assert_eq!(app.take_pending_link(), None);
         assert_eq!(app.flash_active(), Some("no link on this task"));
+    }
+
+    #[test]
+    fn open_link_flashes_why_a_link_is_refused() {
+        let mut app = build_app("open link:/Applications/Calculator.app\n");
+        app.open_link_for_current();
+        assert_eq!(app.take_pending_link(), None);
+        let flash = app.flash_active().expect("flash");
+        assert!(flash.starts_with("refusing"), "{flash}");
+    }
+
+    fn picker_app() -> App {
+        let cfg = Config {
+            link_templates: vec![
+                ("github".into(), "https://gh.example/issues/{}".into()),
+                ("jira".into(), "https://jira.example/browse/{}".into()),
+            ],
+            ..Config::default()
+        };
+        build_app_with_config("ship it github:7 jira:OPS-1 https://c.example\n", cfg)
+    }
+
+    #[test]
+    fn open_link_with_several_links_opens_picker_instead() {
+        let mut app = picker_app();
+        app.open_link_for_current();
+        assert_eq!(app.mode, Mode::PickLink);
+        assert_eq!(app.take_pending_link(), None, "nothing opens before a pick");
+        let labels: Vec<&str> = app.link_pick.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["github:7", "jira:OPS-1", "https://c.example"]);
+    }
+
+    #[test]
+    fn link_picker_steps_with_wraparound_and_opens_highlighted() {
+        let mut app = picker_app();
+        app.open_link_for_current();
+        app.pick_link_step(false);
+        assert_eq!(app.link_pick_idx, 2, "k from the top wraps to the bottom");
+        app.pick_link_step(true);
+        app.pick_link_step(true);
+        app.pick_link_accept();
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://jira.example/browse/OPS-1")
+        );
+        assert!(app.link_pick.is_empty());
+    }
+
+    #[test]
+    fn link_picker_opens_by_index_and_ignores_out_of_range() {
+        let mut app = picker_app();
+        app.open_link_for_current();
+        app.pick_link_open(3);
+        assert_eq!(app.mode, Mode::PickLink, "row 4 doesn't exist");
+        assert_eq!(app.take_pending_link(), None);
+        app.pick_link_open(2);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://c.example")
+        );
+    }
+
+    #[test]
+    fn link_picker_cancel_returns_to_prior_mode_without_opening() {
+        let mut app = picker_app();
+        app.mode = Mode::Visual;
+        app.open_link_for_current();
+        app.pick_link_cancel();
+        assert_eq!(app.mode, Mode::Visual);
+        assert_eq!(app.take_pending_link(), None);
     }
 
     #[test]

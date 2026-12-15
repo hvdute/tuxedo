@@ -16,17 +16,13 @@ pub struct Resolved {
     pub done: PathBuf,
 }
 
-/// Resolve the todo.txt path for the one-shot CLI. Same precedence as
+/// Resolve the todo.txt path for add-ons. Same precedence as
 /// [`resolve_target`], but falls back to the bundled sample in the temp dir
 /// instead of a first-run prompt.
 pub fn resolve_path(arg: Option<String>, search_up: bool) -> io::Result<Resolved> {
     match resolve_target(arg, search_up)? {
         Target::File(r) => Ok(r),
-        Target::FirstRun => {
-            let todo = sample_path()?;
-            let done = done_path(&todo);
-            Ok(Resolved { todo, done })
-        }
+        Target::FirstRun => sample_path(),
     }
 }
 
@@ -58,12 +54,22 @@ pub fn done_path(todo_path: &Path) -> PathBuf {
     sibling_done(todo_path)
 }
 
-/// The `done.txt` next to `todo_path`.
-fn sibling_done(todo_path: &Path) -> PathBuf {
+/// The `done.txt` next to `todo_path`. Use this rather than [`done_path`]
+/// for a todo file that is not the env-configured one (e.g. the `./todo.txt`
+/// the welcome screen creates), so `$DONE_FILE` never receives its archive.
+pub fn sibling_done(todo_path: &Path) -> PathBuf {
     todo_path
         .parent()
         .map(|p| p.join("done.txt"))
         .unwrap_or_else(|| PathBuf::from("done.txt"))
+}
+
+/// `path` canonicalized, else made absolute, else as given, so two
+/// spellings of one file or directory compare equal where possible.
+pub fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Create `pb` (and any missing parent directories) if it doesn't exist, then
@@ -86,12 +92,12 @@ pub fn ensure_file(pb: PathBuf) -> io::Result<PathBuf> {
 /// * `Some(path)` — an explicit positional CLI argument (TUI only) wins.
 /// * `./todo.txt` — if it exists in the current directory. With `search_up`,
 ///   the nearest `todo.txt` in the current directory or any ancestor
-///   instead. Its done file is always the sibling `done.txt`; `$DONE_FILE`
-///   belongs to the env-configured file and is ignored here.
+///   instead. Its done file is the sibling `done.txt`, unless it is the very
+///   file `$TODO_FILE` / `$TODO_DIR` names: then `$DONE_FILE` applies too.
 /// * `$TODO_FILE` — used verbatim if set.
 /// * `$TODO_DIR/todo.txt` — if `TODO_DIR` is set.
-/// * Otherwise [`Target::FirstRun`], so the caller can prompt (TUI) or use
-///   the sample (CLI).
+/// * Otherwise [`Target::FirstRun`], so the caller can prompt (TUI), use the
+///   sample (read-only CLI commands), or refuse (mutating CLI commands).
 ///
 /// `File` targets (and any missing parent directories) are created if absent,
 /// so a first run just works.
@@ -132,10 +138,11 @@ pub enum Target {
     FirstRun,
 }
 
-/// Pure decision half of [`resolve_target`]: precedence only, no filesystem
-/// side effects. Split out so the precedence is unit-testable without
-/// touching the process environment or cwd. `local` is an existing
-/// `./todo.txt`, if any.
+/// Pure decision half of [`resolve_target`]: precedence only, no writes.
+/// Split out so the precedence is unit-testable without touching the
+/// process environment or cwd. `local` is an existing `./todo.txt`, if any;
+/// it is compared (canonicalized) with the env-configured file to decide
+/// whether `$DONE_FILE` applies to it.
 fn decide_target(
     arg: Option<String>,
     local: Option<PathBuf>,
@@ -149,7 +156,14 @@ fn decide_target(
         };
     }
     if let Some(path) = local {
-        return TargetDecision::File { path, local: true };
+        let env_todo = todo_file
+            .map(PathBuf::from)
+            .or_else(|| todo_dir.map(|d| PathBuf::from(d).join("todo.txt")));
+        let is_env_todo = env_todo.is_some_and(|e| canonical(&e) == canonical(&path));
+        return TargetDecision::File {
+            path,
+            local: !is_env_todo,
+        };
     }
     if let Some(f) = todo_file {
         return TargetDecision::File {
@@ -168,8 +182,8 @@ fn decide_target(
 
 #[derive(Debug, PartialEq, Eq)]
 enum TargetDecision {
-    /// `local` marks a discovered `./todo.txt`, whose done file is always
-    /// the sibling `done.txt`.
+    /// `local` marks a discovered `./todo.txt` other than the env-configured
+    /// file, whose done file is always the sibling `done.txt`.
     File {
         path: PathBuf,
         local: bool,
@@ -177,19 +191,22 @@ enum TargetDecision {
     FirstRun,
 }
 
-/// Write the bundled sample todo.txt to the system temp dir and return
-/// its path. Also resets the sibling `done.txt` so a previous session's
-/// archived rows don't leak back as duplicates.
-pub fn sample_path() -> io::Result<PathBuf> {
+/// Write the bundled sample todo.txt to the system temp dir and return it
+/// with a private done file (`tuxedo-sample-done.txt` beside it), never
+/// `$DONE_FILE` or a generic `done.txt`, so sample sessions can't touch a
+/// real archive. That done file is reset so a previous session's archived
+/// rows don't leak back as duplicates.
+pub fn sample_path() -> io::Result<Resolved> {
     let dir = std::env::temp_dir();
-    let pb = dir.join("tuxedo-sample.txt");
-    std::fs::write(&pb, sample::TODO_RAW)?;
-    match std::fs::remove_file(dir.join("done.txt")) {
+    let todo = dir.join("tuxedo-sample.txt");
+    std::fs::write(&todo, sample::TODO_RAW)?;
+    let done = dir.join("tuxedo-sample-done.txt");
+    match std::fs::remove_file(&done) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    Ok(pb)
+    Ok(Resolved { todo, done })
 }
 
 #[cfg(test)]
@@ -258,6 +275,36 @@ mod tests {
         assert_eq!(
             sibling_done(Path::new("/a/b/todo.txt")),
             PathBuf::from("/a/b/done.txt")
+        );
+    }
+
+    #[test]
+    fn local_todo_that_is_the_env_file_is_not_local() {
+        let t = Tree::new("env-local");
+        std::fs::write(t.0.join("todo.txt"), "").expect("test fs setup");
+        let local = Some(t.0.join("a/b/../../todo.txt"));
+        // `$TODO_DIR` naming the found file's directory: `$DONE_FILE` applies.
+        let d = decide_target(None, local.clone(), None, Some(t.0.clone().into()));
+        assert!(
+            matches!(d, TargetDecision::File { local: false, .. }),
+            "{d:?}"
+        );
+        // Same via `$TODO_FILE`, spelled differently.
+        let d = decide_target(
+            None,
+            local.clone(),
+            Some(t.0.join("a/../todo.txt").into()),
+            None,
+        );
+        assert!(
+            matches!(d, TargetDecision::File { local: false, .. }),
+            "{d:?}"
+        );
+        // A different env file keeps the sibling done.txt.
+        let d = decide_target(None, local, Some(t.0.join("a/todo.txt").into()), None);
+        assert!(
+            matches!(d, TargetDecision::File { local: true, .. }),
+            "{d:?}"
         );
     }
     /// Fresh nested temp tree `root/a/b/c`, removed on drop.

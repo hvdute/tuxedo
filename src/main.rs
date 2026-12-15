@@ -6,11 +6,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
+use ratatui::{DefaultTerminal, Terminal};
 
 use std::io::Write;
 
@@ -23,7 +23,7 @@ use tuxedo::core::outcome::Reconcile;
 use tuxedo::keybinds::{KeyBindings, is_exit_key};
 use tuxedo::theme;
 use tuxedo::ui::hyperlinks;
-use tuxedo::{clipboard, todo, ui, update};
+use tuxedo::{clipboard, outln, todo, ui, update};
 
 const EVENT_POLL: Duration = Duration::from_millis(250);
 
@@ -40,15 +40,16 @@ fn main() -> Result<()> {
     match arg.as_deref() {
         Some("help") | Some("--help") | Some("-h") => {
             print_usage();
-            return Ok(());
+            return exit_if_stdout_failed();
         }
         Some("--version") | Some("-V") => {
-            println!("tuxedo {}", tuxedo::version::VERSION);
-            return Ok(());
+            // Fork: report the fork's local-build version suffix too.
+            outln!("tuxedo {}", tuxedo::version::VERSION);
+            return exit_if_stdout_failed();
         }
         Some("update") => {
-            update::run()?;
-            return Ok(());
+            update::run();
+            return exit_if_stdout_failed();
         }
         Some("serve") => {
             // Everything after `serve`, minus the global `--search-up`.
@@ -80,17 +81,18 @@ fn main() -> Result<()> {
     let search_up = search_up_flag || tuxedo::cmd::search_parent_dirs(&cfg);
     let (path, done, start_mode) = match arg.as_deref() {
         Some("--sample") => {
-            let sample = cli::sample_path()?;
-            let done = cli::done_path(&sample);
-            (sample, done, Mode::Normal)
+            let cli::Resolved { todo, done } = cli::sample_path()?;
+            (todo, done, Mode::Normal)
         }
         _ => match cli::resolve_target(arg, search_up)? {
             cli::Target::File(r) => (r.todo, r.done, Mode::Normal),
             // Open into the welcome prompt backed by an as-yet-uncreated
-            // ./todo.txt; `handle_welcome` materializes the file the user picks.
+            // ./todo.txt; `handle_welcome` materializes the file the user
+            // picks. A local todo.txt archives next to itself, never into
+            // $DONE_FILE (matching how later sessions resolve it).
             cli::Target::FirstRun => {
                 let todo = std::path::PathBuf::from("todo.txt");
-                let done = cli::done_path(&todo);
+                let done = cli::sibling_done(&todo);
                 (todo, done, Mode::Welcome)
             }
         },
@@ -151,7 +153,16 @@ fn main() -> Result<()> {
     if let Some(e) = app_state.prefs.date_format_error.clone() {
         app_state.flash(e);
     }
-    // Background update check is off by default (update::BG_CHECK_ENABLED).
+    // Resolve the XDG bases now, while stderr still reaches the normal
+    // screen: each warns once about an ignored relative value, and the first
+    // lookup would otherwise happen inside the alternate screen (sharing,
+    // the update-check thread) where the warning corrupts the frame.
+    let _ = (
+        tuxedo::xdg::config_home(),
+        tuxedo::xdg::state_home(),
+        tuxedo::xdg::cache_home(),
+    );
+    // Fork: background update check is off by default (update::BG_CHECK_ENABLED).
     if update::BG_CHECK_ENABLED && std::env::var_os("TUXEDO_NO_UPDATE_CHECK").is_none() {
         app_state.set_update_check(update::spawn_check());
     }
@@ -165,112 +176,151 @@ fn main() -> Result<()> {
     // Installed after try_init so it runs before ratatui's own restore hook.
     let default_panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        set_mouse_capture(false);
+        disable_input_extras();
         default_panic_hook(info);
     }));
-    if app_state.prefs.mouse {
-        set_mouse_capture(true);
-    }
+    enable_input_extras(app_state.prefs.mouse);
+    #[cfg(unix)]
+    signals::install();
     // Give the window/tab a consistent `tuxedo <path>` title across terminals
     // and operating systems, shortening long paths to fit a fixed budget.
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let title = ui::title::terminal_title(&path, home.as_deref(), ui::title::DEFAULT_BUDGET);
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title));
     let result = run(terminal, &mut app_state, config_rx);
-    if app_state.prefs.mouse {
-        set_mouse_capture(false);
+    // A SIGTERM during a Ctrl-Z suspend (the shell's `kill %1`) ends `run`
+    // with the terminal already handed back; restoring it again would write
+    // to a terminal we may no longer own.
+    let handed_back = matches!(result, Ok(TerminalState::HandedBack));
+    if !handed_back {
+        restore_terminal();
     }
-    ratatui::restore();
-    // Clear the title on exit so the shell retitles on its next prompt rather
-    // than leaving `tuxedo …` behind.
-    let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(""));
-    // Print the file path *after* restoring the terminal so the message
-    // survives in the user's scrollback rather than being eaten by the
-    // alt-screen. Read it back from the app: the welcome prompt may have
-    // rebound to the sample. Skip the line if the user quit the welcome
-    // prompt without choosing — no file was opened.
-    if app_state.mode != Mode::Welcome {
-        eprintln!("tuxedo: {}", app_state.file_path.display());
+    // As a background job, any terminal write stops us again with SIGTTOU
+    // under `stty tostop`, and otherwise lands after the shell's prompt.
+    #[cfg(unix)]
+    let to_terminal = !handed_back || signals::in_foreground();
+    #[cfg(not(unix))]
+    let to_terminal = true;
+    if to_terminal {
+        // Clear the title on exit so the shell retitles on its next prompt
+        // rather than leaving `tuxedo …` behind.
+        let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(""));
+        // Print the file path *after* restoring the terminal so the message
+        // survives in the user's scrollback rather than being eaten by the
+        // alt-screen. Read it back from the app: the welcome prompt may have
+        // rebound to the sample. Skip the line if the user quit the welcome
+        // prompt without choosing — no file was opened.
+        if app_state.mode != Mode::Welcome {
+            eprintln!("tuxedo: {}", app_state.file_path.display());
+        }
+        if let Some(e) = &app_state.prefs.date_format_error {
+            eprintln!("tuxedo: {e}");
+        }
     }
-    if let Some(e) = &app_state.prefs.date_format_error {
-        eprintln!("tuxedo: {e}");
+    result.map(drop)
+}
+
+/// Who holds the terminal when [`run`] or [`suspend_to_shell`] returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminalState {
+    /// Raw mode on the alternate screen: the TUI's, still to be restored.
+    Owned,
+    /// Already restored for the shell by a suspend that ended in SIGTERM.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    HandedBack,
+}
+
+/// Exit 1 when an earlier stdout write failed (anything but a closed pipe),
+/// so `tuxedo --help > /full/disk` doesn't report success.
+fn exit_if_stdout_failed() -> Result<()> {
+    if tuxedo::cmd::stdout_failed() {
+        std::process::exit(1);
     }
-    result
+    Ok(())
 }
 
 fn print_usage() {
-    println!("usage: tuxedo [--search-up] [FILE]   launch the TUI");
-    println!("       tuxedo <command> [args]       run a one-shot command");
-    println!("       tuxedo [--search-up] serve [start|stop|status]");
-    println!("       tuxedo update");
-    println!("       tuxedo help");
-    println!();
-    println!("Without FILE or a command, opens ./todo.txt if present; otherwise");
-    println!("prompts to create ./todo.txt here or open a sample todo.txt, in");
-    println!("the interactive TUI. With --search-up (or search_parent_dirs = true");
-    println!("in config), the nearest todo.txt in a parent directory is used.");
-    println!();
-    println!("Inside the TUI, press `s` to expose a phone-friendly capture");
-    println!("endpoint on your LAN and show a QR code for it. Captures land");
-    println!("in a sibling inbox.txt that the TUI merges on the next poll.");
-    println!("`tuxedo serve` runs the same server without the TUI (merging");
-    println!("inbox.txt itself); `serve start` runs it in the background,");
-    println!("`serve stop` stops it, `serve status` shows its URL.");
-    println!();
-    println!("Commands (task numbers are 1-based file lines, as shown by `list`):");
-    println!("  add, a TEXT...            add a task (natural-language dates supported)");
-    println!("  append, app N TEXT...     append text to task N");
-    println!("  prepend, prep N TEXT...   prepend text to task N");
-    println!("  replace N TEXT...         replace task N");
-    println!("  edit, e N                 edit task N in $VISUAL / $EDITOR");
-    println!("  pri, p N PRIORITY         set priority A-Z on task N");
-    println!("  depri, dp N...            remove priority from task N");
-    println!("  done, do N...             mark task N complete");
-    println!("  del, rm N [TERM]          delete task N (prompts; -f to force), or remove TERM");
-    println!("  archive                   move completed tasks to done.txt");
-    println!("  list, ls [TERM...]        list tasks (TERM: +project @context or text)");
-    println!("  listall, lsa [TERM...]    list todo.txt and done.txt");
-    println!("  listpri, lsp [PRIORITY]   list prioritized tasks");
-    println!("  listproj, lsprj           list +projects");
-    println!("  listcon, lsc              list @contexts");
-    println!("  listaddons                list installed todo.txt-cli add-ons");
-    println!("  command ACTION [args]     run a built-in ACTION, bypassing add-ons");
-    println!("  serve [start|stop|status] run the phone capture server (see above)");
-    println!(
+    outln!("usage: tuxedo [--search-up] [FILE]   launch the TUI");
+    outln!("       tuxedo <command> [args]       run a one-shot command");
+    outln!("       tuxedo [--search-up] serve [start|stop|status]");
+    outln!("       tuxedo update");
+    outln!("       tuxedo help");
+    outln!();
+    outln!("Without FILE or a command, opens ./todo.txt if present; otherwise");
+    outln!("prompts to create ./todo.txt here or open a sample todo.txt, in");
+    outln!("the interactive TUI. With --search-up (or search_parent_dirs = true");
+    outln!("in config), the nearest todo.txt in a parent directory is used.");
+    outln!();
+    outln!("Inside the TUI, press `s` to expose a phone-friendly capture");
+    outln!("endpoint on your LAN and show a QR code for it. Captures land");
+    outln!("in a sibling inbox.txt that the TUI merges on the next poll.");
+    outln!("`tuxedo serve` runs the same server without the TUI (merging");
+    outln!("inbox.txt itself); `serve start` runs it in the background,");
+    outln!("`serve stop` stops it, `serve status` shows its URL.");
+    outln!();
+    outln!("Commands (task numbers are 1-based file lines, as shown by `list`):");
+    outln!("  add, a TEXT...            add a task (natural-language dates supported)");
+    outln!("  append, app N TEXT...     append text to task N");
+    outln!("  prepend, prep N TEXT...   prepend text to task N");
+    outln!("  replace N TEXT...         replace task N");
+    outln!("  edit, e N                 edit task N in $VISUAL / $EDITOR");
+    outln!("  pri, p N PRIORITY         set priority A-Z on task N");
+    outln!("  depri, dp N...            remove priority from task N");
+    outln!("  done, do N...             mark task N complete");
+    outln!("  del, rm N [TERM]          delete task N (prompts; -f to force), or remove TERM");
+    outln!("  archive                   move completed tasks to done.txt");
+    outln!("  list, ls [TERM...]        list tasks (TERM: +project @context or text)");
+    outln!("  listall, lsa [TERM...]    list todo.txt and done.txt");
+    outln!("  listpri, lsp [PRIORITY]   list prioritized tasks");
+    outln!("  listproj, lsprj           list +projects");
+    outln!("  listcon, lsc              list @contexts");
+    outln!("  listaddons                list installed todo.txt-cli add-ons");
+    outln!("  command ACTION [args]     run a built-in ACTION, bypassing add-ons");
+    outln!("  serve [start|stop|status] run the phone capture server (see above)");
+    outln!(
         "  sync-vdir [DIR]           two-way sync with a vdir of .ics tasks (CalDAV via pimsync)"
     );
-    println!("  update                    print instructions for upgrading tuxedo");
-    println!();
-    println!("Add-ons (todo.txt-cli compatible): `tuxedo ACTION [args]` runs an executable");
-    println!("*/ACTION or ACTION from the :-separated $TODO_ACTIONS_DIR (default: first of");
-    println!(
+    outln!("  update                    print instructions for upgrading tuxedo");
+    outln!();
+    outln!("Add-ons (todo.txt-cli compatible): `tuxedo ACTION [args]` runs an executable");
+    outln!("*/ACTION or ACTION from the :-separated $TODO_ACTIONS_DIR (default: first of");
+    outln!(
         "~/.todo/actions, ~/.todo.actions.d, ~/.config/todo/actions). Add-ons override todo.sh built-ins"
     );
-    println!("(not help/update/listaddons/command/serve/sync-vdir); a non-built-in ACTION that");
-    println!("names an existing file opens that file instead.");
-    println!();
-    println!("Options:");
-    println!("  -f, --force      skip confirmation prompts (e.g. for del)");
-    println!("      --json       machine-readable output for the commands above");
-    println!("      --dry-run    sync-vdir: show planned changes without writing");
-    println!("  -h, --help       show this message and exit");
-    println!("  -V, --version    print version and exit");
-    println!("      --sample     open the sample todo.txt in the TUI");
-    println!("      --search-up  look for todo.txt in parent directories too");
-    println!();
-    println!("Environment:");
-    println!("  An existing ./todo.txt (or one found by --search-up) takes precedence");
-    println!("  over these and archives into its sibling done.txt.");
-    println!("  TODO_DIR     directory holding todo.txt / done.txt");
-    println!("  TODO_FILE    path to the todo file (default $TODO_DIR/todo.txt)");
-    println!("  DONE_FILE    path to the archive file (default sibling done.txt)");
+    outln!("(not help/update/listaddons/command/serve/sync-vdir); a non-built-in ACTION that");
+    outln!("names an existing file opens that file instead.");
+    outln!();
+    outln!("Options:");
+    outln!("  -f, --force      skip confirmation prompts (e.g. for del)");
+    outln!("      --json       machine-readable output for the commands above");
+    outln!("      --dry-run    sync-vdir: show planned changes without writing");
+    outln!("  -c, --color      color list output even when stdout is not a terminal");
+    outln!("  -p, --plain      never color list output (the last of -c/-p wins)");
+    outln!("  -h, --help       show this message and exit");
+    outln!("  -V, --version    print version and exit");
+    outln!("      --sample     open the sample todo.txt in the TUI");
+    outln!("      --search-up  look for todo.txt in parent directories too");
+    outln!("      --           end of options: later arguments are task text, verbatim");
+    outln!("                   (e.g. `tuxedo add -- -5C freezer check`)");
+    outln!();
+    outln!("Environment:");
+    outln!("  An existing ./todo.txt (or one found by --search-up) takes precedence");
+    outln!("  over these and archives into its sibling done.txt.");
+    outln!("  TODO_DIR       directory holding todo.txt / done.txt");
+    outln!("  TODO_FILE      path to the todo file (default $TODO_DIR/todo.txt)");
+    outln!("  DONE_FILE      path to the archive file (default sibling done.txt)");
+    outln!("  NO_COLOR       set and non-empty: no color unless -c (or TODOTXT_PLAIN=0)");
+    outln!("  TODOTXT_PLAIN  1 = plain, 0 = color; overrides NO_COLOR and terminal");
+    outln!("                 detection, overridden by -c/-p");
 }
 
+/// Event loop. Returns who holds the terminal on a clean exit; the caller
+/// restores it unless it was already [`TerminalState::HandedBack`].
 fn run(
     mut terminal: DefaultTerminal,
     app: &mut App,
     config_rx: Option<mpsc::Receiver<()>>,
-) -> Result<()> {
+) -> Result<TerminalState> {
     let mut dirty = true;
     // Link openers spawned by `Ctrl-O`, reaped without blocking so a slow
     // opener never stalls the UI.
@@ -279,6 +329,11 @@ fn run(
     // takes effect without a restart.
     let mut mouse_captured = app.prefs.mouse;
     while !app.should_quit {
+        // SIGTERM: leave through the caller's terminal restore.
+        #[cfg(unix)]
+        if signals::terminate_requested() {
+            break;
+        }
         // Pick up midnight rollover so threshold-hidden tasks reveal
         // themselves without requiring an app restart.
         let now = chrono::Local::now();
@@ -332,9 +387,20 @@ fn run(
             }
             dirty = false;
         }
+        // `next_timeout` never exceeds `EVENT_POLL`, so a pending signal is
+        // noticed within one poll interval.
         let timeout = next_timeout(app);
         if event::poll(timeout)? {
             match event::read()? {
+                #[cfg(unix)]
+                Event::Key(key) if key.kind == KeyEventKind::Press && is_suspend_key(app, key) => {
+                    reset_for_suspend(app);
+                    if suspend_to_shell(&mut terminal, mouse_captured)? == TerminalState::HandedBack
+                    {
+                        return Ok(TerminalState::HandedBack);
+                    }
+                    dirty = true;
+                }
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(app, key);
                     if let Some(target) = app.take_pending_editor_target() {
@@ -349,7 +415,7 @@ fn run(
                         let result = with_editor(&mut terminal, mouse_captured, |ed| {
                             tuxedo::editor::edit_task_line(ed, &raw)
                         })?;
-                        app.finish_editor_edit(idx, result);
+                        app.finish_editor_edit(idx, raw, result);
                     }
                     if let Some(url) = app.take_pending_link() {
                         match link_opener(&url).spawn() {
@@ -359,6 +425,9 @@ fn run(
                     }
                     dirty = true;
                 }
+                // Bracketed paste arrives whole; it never reaches key
+                // dispatch, so a pasted newline can't submit or run commands.
+                Event::Paste(text) => dirty |= handle_paste(app, &text),
                 // A terminal resize must trigger an immediate redraw;
                 // otherwise the screen stays stale until the next keystroke.
                 Event::Resize(_, _) => {
@@ -377,17 +446,17 @@ fn run(
             app.clear_flash();
             dirty = true;
         }
-        if app.chord.should_clear() {
-            app.chord.clear();
-            dirty = true;
-        }
     }
-    Ok(())
+    Ok(TerminalState::Owned)
 }
 
 /// Poll the config watcher channel. On signal, reload config strictly and
 /// apply it to the app. Returns `true` when a reload was attempted (whether
 /// successful or not) so the caller can trigger a redraw.
+///
+/// Our own in-app save echoing back is reloaded too — the save merged the
+/// file on disk, so it may carry keys edited elsewhere that memory lacks —
+/// but keeps the save's feedback flash instead of `config reloaded`.
 ///
 /// Deferred while `Mode::PickTheme` or `Mode::PickGrouping` is open. The
 /// theme picker's live preview
@@ -407,15 +476,18 @@ fn poll_config_reload(app: &mut App, rx: &Option<mpsc::Receiver<()>>) -> bool {
         Ok(()) => {}
         Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => return false,
     }
-    let Some(ref path) = app.config_path else {
+    let Some(path) = &app.config_path else {
         return true;
     };
+    let own = std::fs::read_to_string(path).is_ok_and(|s| app.prefs.is_own_save(&s));
     match Config::load_strict(path) {
         Ok(new_cfg) => {
             app.reload_config(new_cfg);
-            match app.prefs.date_format_error.clone() {
-                Some(e) => app.flash(format!("config reloaded; {e}")),
-                None => app.flash("config reloaded"),
+            if !own {
+                match app.prefs.date_format_error.clone() {
+                    Some(e) => app.flash(format!("config reloaded; {e}")),
+                    None => app.flash("config reloaded"),
+                }
             }
             true
         }
@@ -440,21 +512,303 @@ fn with_editor<T>(
     let Some(editor) = tuxedo::editor::editor_from_env() else {
         return Ok(Err(anyhow::anyhow!(tuxedo::editor::NO_EDITOR)));
     };
-    if mouse {
-        set_mouse_capture(false);
-    }
-    ratatui::restore();
+    let _ = terminal.show_cursor();
+    restore_terminal();
     let result = f(&editor);
-    ratatui::crossterm::terminal::enable_raw_mode()?;
+    reenter_terminal(terminal, mouse)?;
+    Ok(result)
+}
+
+/// Input features tuxedo turns on beyond ratatui's raw mode and alternate
+/// screen: bracketed paste always, mouse capture when `mouse` is on. Best
+/// effort, like [`set_mouse_capture`].
+fn enable_input_extras(mouse: bool) {
+    let _ = crossterm::execute!(io::stdout(), event::EnableBracketedPaste);
+    if mouse {
+        set_mouse_capture(true);
+    }
+}
+
+/// Undo [`enable_input_extras`]. Harmless when they are already off, so
+/// every exit path (including the panic hook) calls it unconditionally.
+fn disable_input_extras() {
+    let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste);
+    set_mouse_capture(false);
+}
+
+/// Hand the terminal back to the shell: input extras off, then ratatui's
+/// raw-mode / alternate-screen restore.
+fn restore_terminal() {
+    disable_input_extras();
+    ratatui::restore();
+}
+
+/// Take the terminal back after [`restore_terminal`] (editor exit, `fg`
+/// after Ctrl-Z) and force a full redraw on the next frame.
+fn reenter_terminal(terminal: &mut DefaultTerminal, mouse: bool) -> Result<()> {
+    enable_raw_mode()?;
     ratatui::crossterm::execute!(
         io::stdout(),
         ratatui::crossterm::terminal::EnterAlternateScreen
     )?;
-    if mouse {
-        set_mouse_capture(true);
+    enable_input_extras(mouse);
+    redraw_from_scratch(terminal)?;
+    Ok(())
+}
+
+/// Clear the screen and reset both frame buffers so the next draw repaints
+/// every cell. `Terminal::clear` does the same but first asks the terminal
+/// for the cursor position (`CSI 6n`) and fails when no reply arrives in
+/// time; the size comes from the tty without a round trip.
+fn redraw_from_scratch<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+) -> Result<(), B::Error> {
+    let area = terminal.size()?.into();
+    terminal.resize(area)
+}
+
+/// Raw mode, retrying a `tcsetattr` interrupted by a signal (macOS reports
+/// EINTR when a SIGCONT/SIGTERM lands mid-call) a few times before giving up.
+fn enable_raw_mode() -> io::Result<()> {
+    const ATTEMPTS: u32 = 5;
+    let mut attempt = 1;
+    loop {
+        match ratatui::crossterm::terminal::enable_raw_mode() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted && attempt < ATTEMPTS => {
+                attempt += 1;
+            }
+            result => return result,
+        }
     }
-    terminal.clear()?;
-    Ok(result)
+}
+
+/// Ctrl-Z suspends from every mode. Raw mode delivers it as a key instead of
+/// SIGTSTP and no built-in binding uses it, so only a custom `keybinds.toml`
+/// binding takes precedence: `[normal]` in the task list (Normal / Visual),
+/// `[recurrence]` while the ↻ REPEAT overlay is open. Those are the only
+/// tables that accept modifiers.
+#[cfg(unix)]
+fn is_suspend_key(app: &App, key: KeyEvent) -> bool {
+    if key.code != KeyCode::Char('z') || key.modifiers != KeyModifiers::CONTROL {
+        return false;
+    }
+    let bound = match app.mode {
+        Mode::Normal | Mode::Visual => {
+            // A scratch copy: probing the bindings must not arm a chord.
+            let mut chord = app.chord;
+            app.keybinds.resolve_normal(key, &mut chord).is_some()
+        }
+        Mode::Insert => {
+            app.draft.input_mode() == DialogInputMode::Insert
+                && app.draft.overlay().map(|o| o.kind()) == Some(OverlayKind::RecurrenceBuilder)
+                && app.keybinds.recurrence_action(key).is_some()
+        }
+        _ => false,
+    };
+    !bound
+}
+
+/// State a Ctrl-Z suspend drops: the suspend key cancels a pending chord
+/// leader like any other key that neither completes nor re-arms it (it
+/// never reaches [`handle_key`], which would settle it). The count prefix
+/// is kept, as for other unbound keys.
+#[cfg(unix)]
+fn reset_for_suspend(app: &mut App) {
+    app.chord.clear();
+}
+
+/// Job-control suspend: restore the shell's terminal, stop until resumed in
+/// the foreground, then take the terminal back.
+///
+/// `bg`, or the shell's `kill %1` (SIGTERM + SIGCONT), resumes us as a
+/// background job: taking the terminal back there would stop us again with
+/// SIGTTOU (and fail with EINTR on `fg` on macOS). So a requested exit
+/// returns [`TerminalState::HandedBack`] without re-entering — the caller
+/// must not touch the terminal again — and otherwise we stop again until
+/// the terminal is ours.
+#[cfg(unix)]
+fn suspend_to_shell(terminal: &mut DefaultTerminal, mouse: bool) -> Result<TerminalState> {
+    // ratatui hides the cursor every frame; the shell needs it back.
+    let _ = terminal.show_cursor();
+    restore_terminal();
+    signals::stop_job();
+    while !signals::terminate_requested() && !signals::in_foreground() {
+        signals::stop_job();
+        // Guard for an orphaned group, where the kernel discards SIGTSTP
+        // and `stop_job` returns at once.
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if signals::terminate_requested() {
+        return Ok(TerminalState::HandedBack);
+    }
+    reenter_terminal(terminal, mouse)?;
+    Ok(TerminalState::Owned)
+}
+
+/// Minimal libc signal FFI (no `libc` crate, per the dependency policy).
+#[cfg(unix)]
+mod signals {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static TERMINATE: AtomicBool = AtomicBool::new(false);
+
+    // SIGTERM is 15 on every Unix; SIGTSTP depends on the kernel and, on
+    // Linux, on the architecture's inherited signal table. (Linux alpha
+    // also uses 18, but rustc has no alpha target to name in a cfg.)
+    const SIGTERM: i32 = 15;
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "mips32r6",
+            target_arch = "mips64r6"
+        )
+    ))]
+    const SIGTSTP: i32 = 24;
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const SIGTSTP: i32 = 18;
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "mips32r6",
+            target_arch = "mips64r6",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    const SIGTSTP: i32 = 20;
+    #[cfg(any(target_os = "solaris", target_os = "illumos", target_os = "nto"))]
+    const SIGTSTP: i32 = 24;
+    #[cfg(target_os = "haiku")]
+    const SIGTSTP: i32 = 13;
+    #[cfg(any(
+        target_os = "redox",
+        target_os = "emscripten",
+        target_os = "nuttx",
+        target_os = "l4re",
+        target_os = "fuchsia"
+    ))]
+    const SIGTSTP: i32 = 20;
+    // macOS, iOS, the BSDs, AIX, Hurd, Cygwin, VxWorks.
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "solaris",
+        target_os = "illumos",
+        target_os = "nto",
+        target_os = "haiku",
+        target_os = "redox",
+        target_os = "emscripten",
+        target_os = "nuttx",
+        target_os = "l4re",
+        target_os = "fuchsia"
+    )))]
+    const SIGTSTP: i32 = 18;
+
+    unsafe extern "C" {
+        // `sighandler_t signal(int, sighandler_t)`; the previous handler it
+        // returns is pointer-sized and unused here.
+        fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+        // `int kill(pid_t, int)`; `pid_t` is `int` on every supported Unix.
+        fn kill(pid: i32, sig: i32) -> i32;
+        // `pid_t tcgetpgrp(int)`: the terminal's foreground group, or -1.
+        fn tcgetpgrp(fd: i32) -> i32;
+        // `pid_t getpgrp(void)`.
+        fn getpgrp() -> i32;
+    }
+
+    extern "C" fn request_terminate(_: i32) {
+        // An atomic store is async-signal-safe.
+        TERMINATE.store(true, Ordering::Relaxed);
+    }
+
+    /// Route SIGTERM to [`terminate_requested`] so the event loop exits
+    /// through the normal terminal restore instead of dying in raw mode on
+    /// the alternate screen. SIGHUP keeps its default action: after a
+    /// hangup there is no terminal left to restore, and crossterm's read
+    /// loop never returns on a hung-up tty, so a handler would leave the
+    /// process spinning instead of exiting.
+    pub fn install() {
+        // SAFETY: `signal(2)` takes an integer and a function pointer that
+        // stays valid for the whole program; the handler only performs an
+        // async-signal-safe atomic store.
+        unsafe { signal(SIGTERM, request_terminate) };
+    }
+
+    pub fn terminate_requested() -> bool {
+        TERMINATE.load(Ordering::Relaxed)
+    }
+
+    /// Stop the whole foreground job as the shell's Ctrl-Z would; returns
+    /// after SIGCONT. Signalling only this process would leave a wrapper
+    /// (`sh -c`, `cargo run`) waiting on it, so the shell never got its
+    /// prompt back.
+    pub fn stop_job() {
+        // SAFETY: `kill(2)` takes integers and touches no memory; pid 0 is
+        // our own process group, and SIGTSTP keeps its default (stop) action
+        // because we never install a handler.
+        unsafe { kill(0, SIGTSTP) };
+    }
+
+    /// Whether our process group owns the terminal on stdin. With no
+    /// controlling terminal to ask (`tcgetpgrp` fails) there is nothing to
+    /// wait for, so that counts as foreground.
+    pub fn in_foreground() -> bool {
+        // SAFETY: both calls take integers and touch no memory.
+        let fg = unsafe { tcgetpgrp(0) };
+        fg <= 0 || fg == unsafe { getpgrp() }
+    }
+}
+
+/// Bracketed paste. Text-entry modes take it as one line at the cursor
+/// (see [`App::draft_insert_paste`]) with the same follow-up a typed edit
+/// gets; every other mode — including dialog overlays and the dialog's
+/// vim Normal sub-mode — ignores it. Returns whether to redraw.
+fn handle_paste(app: &mut App, text: &str) -> bool {
+    match app.mode {
+        Mode::Insert => {
+            if app.draft.input_mode() != DialogInputMode::Insert {
+                return false;
+            }
+            match app.draft.overlay().map(|o| o.kind()) {
+                None => app.draft_insert_paste(text),
+                Some(OverlayKind::SlashMenu) => {
+                    let changed = app.draft_insert_paste(text);
+                    app.slash_menu_revalidate();
+                    changed
+                }
+                Some(_) => false,
+            }
+        }
+        Mode::Search => {
+            let changed = app.draft_insert_paste(text);
+            if changed {
+                app.set_search(app.draft.text().to_string());
+            }
+            changed
+        }
+        Mode::PromptProject
+        | Mode::PromptContext
+        | Mode::PromptRenameProject
+        | Mode::PromptRenameContext
+        | Mode::PromptSaveFilter
+        | Mode::PromptGithub
+        | Mode::PromptStatus => app.draft_insert_paste(text),
+        Mode::CommandPalette => {
+            let changed = app.draft_insert_paste(text);
+            if changed {
+                app.command_palette.refresh(app.draft.text());
+            }
+            changed
+        }
+        _ => false,
+    }
 }
 
 /// Turn terminal mouse reporting on or off. Best effort: a terminal that
@@ -471,22 +825,25 @@ fn set_mouse_capture(on: bool) {
 #[cfg(target_os = "macos")]
 const LINK_OPENER: &str = "open";
 #[cfg(windows)]
-const LINK_OPENER: &str = "start";
+const LINK_OPENER: &str = "rundll32";
 #[cfg(not(any(target_os = "macos", windows)))]
 const LINK_OPENER: &str = "xdg-open";
 
 /// Build the system-opener command for `url`. All stdio is detached so the
 /// opener (or a browser it starts) can't write over the TUI; failures are
-/// reported from the exit status by [`reap_link_openers`].
+/// reported from the exit status by [`reap_link_openers`]. No shell is
+/// involved: `url` (already vetted by [`tuxedo::link`], which refuses
+/// anything an opener could read as an option) is a single argv entry.
 fn link_opener(url: &str) -> Command {
     #[cfg(windows)]
     let mut cmd = {
-        use std::os::windows::process::CommandExt;
-        // `start` takes its first quoted argument as a window title, hence
-        // the empty `""`. The URL goes through raw and quoted so cmd doesn't
-        // split it at `&` in a query string.
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", ""]).raw_arg(format!("\"{url}\""));
+        // `url.dll,FileProtocolHandler` hands the rest of the command line to
+        // ShellExecute verbatim. Encoding `"` (never valid unescaped in a
+        // URL) leaves an argument std passes unquoted, so the handler sees
+        // exactly the URL.
+        let mut cmd = Command::new(LINK_OPENER);
+        cmd.arg("url.dll,FileProtocolHandler")
+            .arg(url.replace('"', "%22"));
         cmd
     };
     #[cfg(not(windows))]
@@ -495,6 +852,10 @@ fn link_opener(url: &str) -> Command {
         cmd.arg(url);
         cmd
     };
+    // Its own process group, so a Ctrl-Z suspend (which stops our whole
+    // group) doesn't also freeze the opener or a browser it starts.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -592,11 +953,7 @@ fn editor_command(
 }
 
 fn next_timeout(app: &App) -> Duration {
-    let earliest = match (app.flash_deadline(), app.chord.deadline()) {
-        (Some(f), Some(c)) => Some(f.min(c)),
-        (a, b) => a.or(b),
-    };
-    match earliest {
+    match app.flash_deadline() {
         Some(deadline) => deadline
             .saturating_duration_since(Instant::now())
             .min(EVENT_POLL),
@@ -605,6 +962,13 @@ fn next_timeout(app: &App) -> Duration {
 }
 
 fn handle_key(app: &mut App, key: KeyEvent) {
+    dispatch_key(app, key);
+    // A chord leader waits for exactly one more key: one that neither
+    // completed nor re-armed it cancels it, in every mode.
+    app.chord.settle();
+}
+
+fn dispatch_key(app: &mut App, key: KeyEvent) {
     // Detect external edits before processing the key. On detection the
     // file is reloaded, the keystroke is consumed (re-press to act on the
     // new state), and the per-mutator checks become no-ops downstream.
@@ -635,6 +999,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         | Mode::PickSavedFilter => handle_pick(app, key),
         Mode::PickTheme => handle_pick_theme(app, key),
         Mode::PickGrouping => handle_pick_grouping(app, key),
+        Mode::PickLink => handle_pick_link(app, key),
         Mode::CommandPalette => handle_command_palette(app, key),
         Mode::Share => handle_share(app, key),
         Mode::Welcome => handle_welcome(app, key),
@@ -703,10 +1068,9 @@ fn handle_welcome(app: &mut App, key: KeyEvent) {
             Err(e) => app.flash(format!("could not create {}: {e}", app.file_path.display())),
         },
         KeyCode::Char('s') => match cli::sample_path() {
-            Ok(sample) => {
-                let done = cli::done_path(&sample);
-                let body = std::fs::read_to_string(&sample).unwrap_or_default();
-                app.open_file(sample, done, body);
+            Ok(cli::Resolved { todo, done }) => {
+                let body = std::fs::read_to_string(&todo).unwrap_or_default();
+                app.open_file(todo, done, body);
                 app.mode = Mode::Normal;
             }
             Err(e) => app.flash(format!("could not open sample: {e}")),
@@ -1190,29 +1554,10 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         return;
     }
 
-    // Scroll first (mirrors the help overlay): the settings list is
-    // taller than a short terminal, and its last sections (BEHAVIOR,
-    // KEYBINDINGS) were clipped with no way to reach them.
-    {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let row = app.settings_scroll();
-        let row = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => row.saturating_add(1),
-            KeyCode::Char('k') | KeyCode::Up => row.saturating_sub(1),
-            KeyCode::Char('d') if ctrl => row.saturating_add(HELP_PAGE),
-            KeyCode::Char('u') if ctrl => row.saturating_sub(HELP_PAGE),
-            KeyCode::PageDown => row.saturating_add(HELP_PAGE),
-            KeyCode::PageUp => row.saturating_sub(HELP_PAGE),
-            KeyCode::Char('g') | KeyCode::Home => 0,
-            KeyCode::Char('G') | KeyCode::End => u16::MAX,
-            _ => row,
-        };
-        if row != app.settings_scroll() {
-            app.set_settings_scroll(row);
-            return;
-        }
-    }
-
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    // The settings screen scrolls on short terminals, sharing the help
+    // overlay's offset (the renderer clamps overshoots).
+    let row = app.help_scroll();
     match key.code {
         KeyCode::Esc | KeyCode::Char(',') => app.mode = Mode::Normal,
         KeyCode::Char('T') => apply_action(app, Action::CycleTheme),
@@ -1229,6 +1574,14 @@ fn handle_settings(app: &mut App, key: KeyEvent) {
         KeyCode::Char('S') => apply_action(app, Action::CycleSort),
         KeyCode::Char('f') => app.chord.arm('f'),
         KeyCode::Char('g') if app.chord.consume('f') => app.enter_pick_grouping(),
+        KeyCode::Char('j') | KeyCode::Down => app.set_help_scroll(row.saturating_add(1)),
+        KeyCode::Char('k') | KeyCode::Up => app.set_help_scroll(row.saturating_sub(1)),
+        KeyCode::Char('d') if ctrl => app.set_help_scroll(row.saturating_add(HELP_PAGE)),
+        KeyCode::Char('u') if ctrl => app.set_help_scroll(row.saturating_sub(HELP_PAGE)),
+        KeyCode::PageDown => app.set_help_scroll(row.saturating_add(HELP_PAGE)),
+        KeyCode::PageUp => app.set_help_scroll(row.saturating_sub(HELP_PAGE)),
+        KeyCode::Char('g') | KeyCode::Home => app.set_help_scroll(0),
+        KeyCode::Char('G') | KeyCode::End => app.set_help_scroll(u16::MAX),
         _ => {}
     }
 }
@@ -1239,6 +1592,17 @@ fn handle_pick_grouping(app: &mut App, key: KeyEvent) {
         KeyCode::Char('k') | KeyCode::Up => app.pick_grouping_step(false),
         KeyCode::Enter => app.pick_grouping_accept(),
         KeyCode::Esc => app.pick_grouping_cancel(),
+        _ => {}
+    }
+}
+
+fn handle_pick_link(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => app.pick_link_step(true),
+        KeyCode::Char('k') | KeyCode::Up => app.pick_link_step(false),
+        KeyCode::Char(c @ '1'..='9') => app.pick_link_open(usize::from(c as u8 - b'1')),
+        KeyCode::Enter => app.pick_link_accept(),
+        KeyCode::Esc => app.pick_link_cancel(),
         _ => {}
     }
 }
@@ -1519,6 +1883,7 @@ fn apply_action(app: &mut App, action: Action) {
             | Action::Undo
             | Action::Redo
             | Action::RepeatLast
+            | Action::Reschedule
             | Action::BeginPromptGithub => {
                 app.flash("read-only in archive");
                 return;
@@ -1696,7 +2061,9 @@ fn apply_action(app: &mut App, action: Action) {
             app.mode = Mode::Help;
         }
         Action::OpenSettings => {
-            app.set_settings_scroll(0);
+            // Both overlays share one scroll offset (upstream): opening
+            // either starts at the top.
+            app.set_help_scroll(0);
             app.mode = Mode::Settings;
         }
         Action::OpenCommandPalette => {
@@ -2281,6 +2648,25 @@ mod tests {
         assert_eq!(app.cur_task().map(|t| t.raw.as_str()), Some("a github:17"));
     }
 
+    #[test]
+    fn ctrl_o_on_several_links_picks_one_by_digit() {
+        let raw = "read https://a.example link:https://b.example\n";
+        let path = mktempcfg("links");
+        let _ = std::fs::write(&path, raw);
+        let mut app = App::new(path, raw.into(), "2026-05-07".into(), Config::default());
+        app.config_path = Some(mktempcfg("links-config"));
+        handle_key(&mut app, ctrl('o'));
+        assert_eq!(app.mode, Mode::PickLink);
+        handle_key(&mut app, key('3'));
+        assert_eq!(app.mode, Mode::PickLink, "no third link: stay open");
+        handle_key(&mut app, key('2'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            app.take_pending_link().as_deref(),
+            Some("https://b.example")
+        );
+    }
+
     fn type_keys(app: &mut App, keys: &str) {
         for c in keys.chars() {
             handle_key(app, key(c));
@@ -2744,6 +3130,69 @@ mod tests {
         assert_eq!(app.chord.active(), None);
         // A cancelled leader no longer turns a later `p` into `fp`.
         assert_eq!(resolve(&mut app, key('p')), Some(Action::CyclePriority));
+    }
+
+    #[test]
+    fn a_leader_waits_for_the_next_key_and_only_that_key() {
+        let mut app = build_app();
+        // An unbound key after `f` cancels it, so `p` then cycles priority.
+        handle_key(&mut app, key('f'));
+        assert_eq!(app.chord.active(), Some('f'));
+        handle_key(&mut app, KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE));
+        assert_eq!(app.chord.active(), None);
+        // A count digit is not a continuation either: `f5p` is not `fp`.
+        handle_key(&mut app, key('f'));
+        handle_key(&mut app, key('5'));
+        assert_eq!(app.chord.active(), None);
+        // A leader re-armed by its own key stays armed (`ff` is a chord, `zz`
+        // is not).
+        handle_key(&mut app, key('z'));
+        handle_key(&mut app, key('z'));
+        assert_eq!(app.chord.active(), Some('z'));
+        // After Esc cancels `z`, `fp` completes as usual.
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        handle_key(&mut app, key('f'));
+        assert_eq!(resolve(&mut app, key('p')), Some(Action::PickProject));
+    }
+
+    #[test]
+    fn settings_leader_does_not_outlive_another_key() {
+        let mut app = build_app();
+        app.mode = Mode::Settings;
+        handle_key(&mut app, key('f'));
+        handle_key(&mut app, key('T'));
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.mode, Mode::Settings, "`f T g` is not `fg`");
+    }
+
+    #[test]
+    fn settings_scroll_keys_move_the_shared_offset() {
+        let mut app = build_app();
+        app.set_help_scroll(7);
+        apply_action(&mut app, Action::OpenSettings);
+        assert_eq!(app.help_scroll(), 0, "opening settings starts at the top");
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('j'));
+        handle_key(&mut app, key('k'));
+        assert_eq!(app.help_scroll(), 1);
+        handle_key(&mut app, key('G'));
+        assert_eq!(app.help_scroll(), u16::MAX);
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.help_scroll(), 0);
+        // `fg` still opens the grouping picker rather than jumping to the top.
+        handle_key(&mut app, key('f'));
+        handle_key(&mut app, key('g'));
+        assert_eq!(app.mode, Mode::PickGrouping);
+    }
+
+    #[test]
+    fn draft_operator_does_not_outlive_a_motion() {
+        let mut app = dialog_normal("buy milk");
+        handle_key(&mut app, key('0'));
+        handle_key(&mut app, key('d'));
+        handle_key(&mut app, key('l'));
+        handle_key(&mut app, key('w'));
+        assert_eq!(app.draft.text(), "buy milk", "`d l w` is not `dw`");
     }
 
     #[test]
@@ -3435,6 +3884,204 @@ mod tests {
         }
         assert!(app.take_pending_editor_target().is_none());
         assert!(app.archive().tasks()[0].done);
+    }
+
+    #[test]
+    fn archive_r_flashes_readonly_and_leaves_todo_txt_alone() {
+        let mut app = build_app_with_archive("a\n", Some("x 2026-05-02 2026-04-02 done one\n"));
+        app.set_view(View::Archive);
+        handle_key(&mut app, key('r'));
+        assert_eq!(app.flash_active(), Some("read-only in archive"));
+        assert_eq!(app.mode, Mode::Normal, "no reschedule dialog opens");
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
+        assert_eq!(on_disk, "a\n");
+        assert_eq!(task_lines(&app), ["a"]);
+    }
+
+    #[test]
+    fn own_prefs_save_reloads_quietly_and_keeps_keys_merged_from_disk() {
+        let mut app = build_app();
+        let (tx, rx) = mpsc::channel();
+        let rx = Some(rx);
+        apply_action(&mut app, Action::CycleSort);
+        let flash = app.flash_active().map(str::to_owned);
+        tx.send(()).expect("test channel receiver is alive");
+        assert!(
+            poll_config_reload(&mut app, &rx),
+            "our own save echoing back is still reloaded"
+        );
+        assert_eq!(app.flash_active(), flash.as_deref(), "feedback flash kept");
+
+        // An outside edit lands while the theme picker holds reloads back;
+        // accepting the theme saves, merging that edit into the file. The
+        // queued signal must then bring the merged key into memory.
+        let path = app
+            .config_path
+            .clone()
+            .expect("build_app sets a config path");
+        assert!(app.prefs.mouse, "mouse defaults on");
+        app.enter_pick_theme();
+        let body = std::fs::read_to_string(&path).expect("saved config");
+        std::fs::write(&path, format!("mouse = false\n{body}")).expect("edit config");
+        tx.send(()).expect("test channel receiver is alive");
+        assert!(!poll_config_reload(&mut app, &rx), "deferred in the picker");
+        app.pick_theme_accept();
+        // The save's own echo queues behind the held-back signal.
+        tx.send(()).expect("test channel receiver is alive");
+        let flash = app.flash_active().map(str::to_owned);
+        assert!(poll_config_reload(&mut app, &rx));
+        assert!(!app.prefs.mouse, "the merged outside edit reaches memory");
+        assert_eq!(app.flash_active(), flash.as_deref(), "theme flash kept");
+        // Regression: the first reload forgot the own-save hash, so this
+        // second echo of the same save flashed `config reloaded`.
+        assert!(poll_config_reload(&mut app, &rx));
+        assert_eq!(
+            app.flash_active(),
+            flash.as_deref(),
+            "second echo still quiet"
+        );
+
+        let mut body = std::fs::read_to_string(&path).expect("saved config");
+        body.push_str("# edited elsewhere\n");
+        std::fs::write(&path, body).expect("edit config");
+        tx.send(()).expect("test channel receiver is alive");
+        assert!(poll_config_reload(&mut app, &rx));
+        assert_eq!(app.flash_active(), Some("config reloaded"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn suspend_cancels_a_pending_chord_leader() {
+        let mut app = build_app_with_raw("a\nb\n");
+        handle_key(&mut app, key('d'));
+        reset_for_suspend(&mut app);
+        handle_key(&mut app, key('d'));
+        assert_eq!(task_lines(&app), ["a", "b"], "`d` Ctrl-Z `d` is not `dd`");
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    /// Regression: re-entering after `fg` or `$EDITOR` called
+    /// `Terminal::clear`, which needs a cursor-position reply and ended the
+    /// TUI when none came. The re-entry reset must not ask, and must still
+    /// make the next frame repaint every cell over the cleared screen.
+    #[test]
+    fn reentry_redraw_needs_no_cursor_reply_and_repaints_the_frame() {
+        use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
+        use ratatui::buffer::Cell;
+        use ratatui::layout::{Position, Size};
+
+        /// A terminal that never answers `CSI 6n`; counts painted cells.
+        struct Silent {
+            inner: TestBackend,
+            painted: usize,
+        }
+        fn ok<T>(r: Result<T, std::convert::Infallible>) -> io::Result<T> {
+            r.map_err(|e| match e {})
+        }
+        impl Backend for Silent {
+            type Error = io::Error;
+            fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+            where
+                I: Iterator<Item = (u16, u16, &'a Cell)>,
+            {
+                let cells: Vec<_> = content.collect();
+                self.painted += cells.len();
+                ok(self.inner.draw(cells.into_iter()))
+            }
+            fn hide_cursor(&mut self) -> io::Result<()> {
+                ok(self.inner.hide_cursor())
+            }
+            fn show_cursor(&mut self) -> io::Result<()> {
+                ok(self.inner.show_cursor())
+            }
+            fn get_cursor_position(&mut self) -> io::Result<Position> {
+                Err(io::Error::other("cursor position could not be read"))
+            }
+            fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+                ok(self.inner.set_cursor_position(position))
+            }
+            fn clear(&mut self) -> io::Result<()> {
+                ok(self.inner.clear())
+            }
+            fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+                ok(self.inner.clear_region(clear_type))
+            }
+            fn size(&self) -> io::Result<Size> {
+                ok(self.inner.size())
+            }
+            fn window_size(&mut self) -> io::Result<WindowSize> {
+                ok(self.inner.window_size())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                ok(self.inner.flush())
+            }
+        }
+
+        let backend = Silent {
+            inner: TestBackend::new(8, 2),
+            painted: 0,
+        };
+        let mut terminal = Terminal::new(backend).expect("silent backend");
+        let fill = |f: &mut ratatui::Frame| {
+            let area = f.area();
+            f.render_widget(ratatui::widgets::Paragraph::new("xxxxxxxx\nxxxxxxxx"), area);
+        };
+        terminal.draw(fill).expect("first frame");
+        terminal.backend_mut().painted = 0;
+        terminal.draw(fill).expect("unchanged frame");
+        assert_eq!(
+            terminal.backend().painted,
+            0,
+            "an unchanged frame is diffed away"
+        );
+
+        redraw_from_scratch(&mut terminal).expect("no cursor query");
+        terminal
+            .backend()
+            .inner
+            .assert_buffer_lines(["        ", "        "]);
+        terminal.draw(fill).expect("frame after re-entry");
+        assert_eq!(terminal.backend().painted, 16, "every cell repainted");
+        terminal
+            .backend()
+            .inner
+            .assert_buffer_lines(["xxxxxxxx", "xxxxxxxx"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_z_suspends_unless_the_active_table_binds_it() {
+        let ctrl_z = ctrl('z');
+        let mut app = build_app();
+        assert!(is_suspend_key(&app, ctrl_z), "unbound: suspends");
+        app.keybinds = KeyBindings::parse("[normal]\nundo = \"ctrl-z\"\n");
+        assert!(!is_suspend_key(&app, ctrl_z), "task-list binding wins");
+
+        // Regression: a `[recurrence]` binding was overridden by the suspend.
+        app.keybinds = KeyBindings::parse("[recurrence]\ncancel = \"ctrl-z\"\n");
+        assert!(is_suspend_key(&app, ctrl_z), "overlay closed: suspends");
+        handle_key(&mut app, key('n'));
+        assert_eq!(app.mode, Mode::Insert);
+        app.open_recurrence_builder();
+        assert!(!is_suspend_key(&app, ctrl_z), "overlay binding wins");
+        handle_key(&mut app, ctrl_z);
+        assert!(app.recurrence_state().is_none(), "bound cancel ran");
+        assert!(is_suspend_key(&app, ctrl_z), "dialog without the overlay");
+    }
+
+    #[test]
+    fn multi_line_paste_stays_in_the_draft_and_never_runs_keys() {
+        let mut app = build_app();
+        assert!(!handle_paste(&mut app, "x\ndd\n"), "Normal ignores a paste");
+        assert_eq!(task_lines(&app), ["a", "b", "c"]);
+        handle_key(&mut app, key('n'));
+        assert!(handle_paste(&mut app, "fix bug\r\nadd tests\n"));
+        assert_eq!(app.mode, Mode::Insert, "a pasted newline doesn't submit");
+        assert_eq!(app.draft.text(), "fix bug add tests");
+        assert_eq!(task_lines(&app), ["a", "b", "c"]);
     }
 
     const ARCHIVE_TAGGED: &str = "x 2026-05-03 2026-04-01 ship +release @laptop\n\
@@ -4807,7 +5454,7 @@ mod tests {
         assert_eq!(raw, "a");
         let editor = fake_editor("editor-ok", "(A) edited +proj\\n");
         let result = tuxedo::editor::edit_task_line(&editor, &raw);
-        app.finish_editor_edit(idx, result);
+        app.finish_editor_edit(idx, raw, result);
         assert_eq!(app.task_raw(idx).as_deref(), Some("(A) edited +proj"));
         let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
         assert_eq!(on_disk, "(A) edited +proj\nb\nc\n");
@@ -4821,7 +5468,7 @@ mod tests {
         let (idx, raw) = app.take_pending_editor_task().expect("E queues the task");
         let editor = fake_editor("editor-multi", "one\\ntwo\\n");
         let result = tuxedo::editor::edit_task_line(&editor, &raw);
-        app.finish_editor_edit(idx, result);
+        app.finish_editor_edit(idx, raw, result);
         assert_eq!(app.tasks().len(), 3);
         assert_eq!(app.task_raw(idx).as_deref(), Some("a"));
         let on_disk = std::fs::read_to_string(&app.file_path).expect("read todo");
@@ -4914,6 +5561,9 @@ mod tests {
         }
     }
 
+    // `todo::block_writes_for_test` only exists in debug builds, so release
+    // test runs (e.g. the Nix package's check phase) skip this test.
+    #[cfg(debug_assertions)]
     #[test]
     fn failed_persist_rolls_back_store_keeps_draft_and_retries_cleanly() {
         for trigger in ['n', 'i', 'N'] {
@@ -4923,11 +5573,10 @@ mod tests {
             f.keys(" persisted");
             let expected_draft = f.app.draft.text().to_string();
 
-            // A directory where the atomic write puts its temp file makes
-            // persist fail while reading todo.txt still succeeds. Unlike a
-            // read-only directory, this also fails when tests run as root.
-            let blocker = f.dir.join("todo.tmp");
-            std::fs::create_dir(&blocker).expect("create blocking temp directory");
+            // Block writes to todo.txt (reads keep working) so persist fails;
+            // unlike a read-only directory, this also fails when tests run
+            // as root.
+            let blocker = todo::block_writes_for_test(&f.app.file_path);
             f.press(KeyCode::Enter);
 
             assert_eq!(f.app.mode, Mode::Insert, "dialog stays open on failed save");
@@ -4935,8 +5584,8 @@ mod tests {
             assert_eq!(task_lines(&f.app), ["one two", "other +work @home"]);
             assert_eq!(f.disk(), original);
 
-            // Unblock the temp path and retry the same draft.
-            std::fs::remove_dir(&blocker).expect("remove blocking temp directory");
+            // Unblock the write and retry the same draft.
+            drop(blocker);
             f.press(KeyCode::Enter);
 
             assert_eq!(f.app.mode, Mode::Normal);

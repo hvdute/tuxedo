@@ -184,3 +184,92 @@ fn search_up_serves_the_ancestor_todo_file() {
         ""
     );
 }
+
+fn field_in(pidfile: &Path, key: &str) -> String {
+    let body = std::fs::read_to_string(pidfile).expect("read pidfile");
+    body.lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        .unwrap_or_else(|| panic!("{key} line"))
+        .to_string()
+}
+
+#[test]
+fn hostile_requests_do_not_take_the_server_down() {
+    use std::io::{Read, Write};
+    let sb = Sandbox::new("hostile");
+    let start = sb.serve("start");
+    assert_eq!(start.status.code(), Some(0), "{start:?}");
+    let port: u16 = field_in(&sb.pidfile(), "port").parse().expect("port");
+
+    // A body that never arrives must not wedge the server...
+    let mut stalled = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stalled
+        .write_all(b"POST /nope HTTP/1.1\r\nContent-Length: 2000\r\n\r\n")
+        .expect("send stalled head");
+    // ...and an absurd Content-Length must not crash it.
+    let mut huge = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    huge.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    huge.write_all(
+        b"POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 18446744073709551615\r\n\r\n",
+    )
+    .expect("send huge head");
+    let mut resp = String::new();
+    huge.read_to_string(&mut resp).expect("response");
+    assert!(resp.starts_with("HTTP/1.1 413"), "{resp}");
+
+    let status = sb.serve("status");
+    assert_eq!(status.status.code(), Some(0), "{status:?}");
+    assert!(
+        stdout(&status).contains("capture server running ("),
+        "{status:?}"
+    );
+    assert!(!stdout(&status).contains("not responding"), "{status:?}");
+    drop(stalled);
+}
+
+#[test]
+fn a_second_foreground_server_fails_fast() {
+    let sb = Sandbox::new("second");
+    let start = sb.serve("start");
+    assert_eq!(start.status.code(), Some(0), "{start:?}");
+    let pid = pid_in(&sb.pidfile());
+
+    let started = Instant::now();
+    let second = sb.run_in(&sb.dir, &["serve"]);
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("already running"),
+        "{second:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        pid_in(&sb.pidfile()),
+        pid,
+        "the running server's pidfile is kept"
+    );
+}
+
+#[test]
+fn serve_output_into_a_closed_pipe_exits_without_panicking() {
+    let sb = Sandbox::new("closed-pipe");
+    for (sub, code) in [("help", 0), ("status", 1)] {
+        // A pipe whose read end is already gone: every stdout write fails
+        // with EPIPE (SIGPIPE is ignored by the Rust runtime).
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_tuxedo"))
+            .args(["serve", sub])
+            .current_dir(&sb.dir)
+            .env("TODO_FILE", sb.todo())
+            .env("XDG_STATE_HOME", sb.dir.join("state"))
+            .env("XDG_CONFIG_HOME", sb.dir.join("config"))
+            .env("HOME", &sb.dir)
+            .stdout(writer)
+            .output()
+            .expect("run tuxedo serve");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "serve {sub}: {stderr}");
+        assert!(!stderr.contains("panicked"), "serve {sub}: {stderr}");
+    }
+}

@@ -14,11 +14,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     app.filters_rect.set(area);
 
     // Archive view lists done.txt's tags: its filter narrows done.txt.
-    let projects = app.view_tag_counts(|t| &t.projects);
-    let mut contexts = app.view_tag_counts(|t| &t.contexts);
+    // Counted once per change, not per frame; see `App::sidebar_tally`.
+    let tally = app.sidebar_tally();
+    let projects = tally.projects.clone();
+    let saved_counts = tally.saved.clone();
+    let mut contexts = tally.contexts.clone();
+    drop(tally);
     // Fork: failure is recorded on completion, so the live tally drops
     // `@failed` the instant `X` writes it; fold the done-inclusive row in.
-    // My Day membership is a `myday:` value, not a `@today` tag, and the
+    // My Day membership is a `myday:` value, not an `@today` tag, and the
     // sidebar has no My Day section (the `M` view and the header's
     // `filter:MY DAY` label report it; the archive ignores My Day).
     let archive = app.view() == View::Archive;
@@ -174,10 +178,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     &section_label(" SAVED", app, Mode::PickSavedFilter),
                     theme.filters_saved_heading(),
                 ));
-                let today = app.today();
-                let default_filter = Filter::default();
                 let mut shown = 0;
-                for (idx, f) in saved.iter().enumerate() {
+                for (idx, (f, &count)) in saved.iter().zip(&saved_counts).enumerate() {
                     if app.mode == Mode::PickSavedFilter
                         && !pick_filter_matches(&f.name, app.pick_filter())
                     {
@@ -188,16 +190,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                         cursor_line = Some(lines.len());
                     }
                     let active = app.filter().search == f.query;
-                    // Same predicate the list view uses, so a saved `due:` query
-                    // counts by date range instead of its own literal text.
-                    let needle = filter::resolve_needle(&f.query, today, app.prefs.search_mode);
-                    let count = app
-                        .tasks()
-                        .iter()
-                        .filter(|t| {
-                            !t.done && filter::passes_user_filter(t, &default_filter, Some(&needle))
-                        })
-                        .count();
                     lines.push(filter_row(
                         theme,
                         "",
@@ -212,8 +204,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 }
             }
             FilterSection::History => {
-                // Fork: past filter-input entries: its own section so they never mix
-                // with the task-derived rows above. Hidden while empty.
+                // Fork: past filter-input entries: its own section so they never
+                // mix with the task-derived rows above. Hidden while empty.
                 let entries: Vec<String> =
                     app.filter_history().entries().map(str::to_string).collect();
                 if entries.is_empty() {
@@ -312,9 +304,10 @@ fn filter_row(
     let bg = if active { theme.selected } else { theme.panel };
     let prefix = if active { "▸ " } else { "  " };
     let mut padded = format!("{}{}", sigil, name);
-    if padded.chars().count() < 16 {
-        let pad = 16 - padded.chars().count();
-        padded.push_str(&" ".repeat(pad));
+    // Pad by display columns so wide (CJK) names keep the count aligned.
+    let width = super::display_width(&padded);
+    if width < 16 {
+        padded.push_str(&" ".repeat(16 - width));
     }
     Line::from(vec![
         Span::raw(" "),
@@ -482,5 +475,24 @@ mod tests {
             !lines.iter().any(|l| l.contains("MY DAY")),
             "no MY DAY section in the sidebar: {lines:?}"
         );
+    }
+
+    #[test]
+    fn rows_pad_by_display_width() {
+        let color = crate::theme::MUTED.project.color;
+        let ascii = super::filter_row(&crate::theme::MUTED, "+", "ab", 3, false, color);
+        let wide = super::filter_row(&crate::theme::MUTED, "+", "研究", 3, false, color);
+        assert_eq!(wide.width(), ascii.width());
+        // Nine CJK glyphs (18 columns) still leave the count inside the
+        // 26-column pane.
+        let long = super::filter_row(
+            &crate::theme::MUTED,
+            "+",
+            "研究计划资料整理库",
+            3,
+            false,
+            color,
+        );
+        assert!(long.width() <= 26, "count pushed off the pane");
     }
 }

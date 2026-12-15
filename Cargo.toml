@@ -1,6 +1,6 @@
 [package]
 name = "tuxedo"
-version = "2026.8.1"
+version = "2026.12.1"
 edition = "2024"
 build = "build.rs"
 
@@ -12,7 +12,6 @@ getrandom = "0.4"
 notify = "8"
 qrcode = { version = "0.14", default-features = false }
 ratatui = "0.30.0"
-tiny_http = "0.12"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 unicode-linebreak = "0.1"
 unicode-segmentation = "1.13"

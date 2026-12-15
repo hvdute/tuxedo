@@ -3,19 +3,15 @@ source: tests/snapshots.rs
 expression: buffer_to_text(&buf)
 ---
  ▶▮◀ settings  •  19 tasks  •  sort:priority                                                        
-                                                                                                    
  FILES                                                                                              
    todo file                   /tmp/tuxedo-snapshot.txt                                             
    config file                 /tmp/tuxedo-snapshot.toml                                            
-                                                                                                    
  NOTES                                                                                              
    notes dir                   /tmp/tuxedo-snapshot-notes  (config: notes_dir)                      
    generated notes in          projects/tuxedo-tasks  (config: notes_subdir)                        
    note template               (built-in)  (config: note_template)                                  
-                                                                                                    
  VERSION                                                                                            
-   build                       2026.8.1-dev-0000000                                                 
-                                                                                                    
+   build                       2026.12.1-dev-0000000                                                
  DISPLAY                                                                                            
    theme                       Muted Slate ▾  (T to cycle)                                          
    density                     compact ▾  (D to cycle)                                              
@@ -31,6 +27,10 @@ expression: buffer_to_text(&buf)
    show blocked in list        on  (B to toggle)                                                    
    relative dates              off  (R to toggle)                                                   
    status markers              off                                                                  
-                                                                                                    
  BEHAVIOR                                                                                           
- SETTINGS   j/k scroll · Esc back                            15 open · 2026-05-06 · tuxedo 2026.8.1
+   default sort                priority (S to cycle)                                                
+   group by                    follow sort (fg to choose)                                           
+   search mode                 fuzzy (config: search_mode)                                          
+ KEYBINDINGS                                                                                        
+                               press ? for the full list                                            
+ SETTINGS   j/k scroll · Esc back                           15 open · 2026-05-06 · tuxedo 2026.12.1

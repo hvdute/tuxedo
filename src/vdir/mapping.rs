@@ -29,7 +29,9 @@ pub enum Rule {
 /// that exporting a line and reading it back compares equal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fields {
-    /// Description text without priority, dates, and tags (`body_only`).
+    /// SUMMARY text: the line's description without priority, dates, and
+    /// tags (`body_only`), except tag-like words (URLs, `+p`, `key:value`)
+    /// that a remote SUMMARY carries; see [`summary_text`].
     pub summary: String,
     /// iCalendar priority class: 0 none, 1 high (A), 5 medium (B), 9 low (C+).
     pub priority: u8,
@@ -132,6 +134,14 @@ pub fn with_uid(raw: &str, uid: &str) -> String {
 }
 
 pub fn fields_of_task(t: &Task) -> Fields {
+    fields_against(t, "")
+}
+
+/// `t`'s fields as compared with a VTODO whose SUMMARY is `summary`: the
+/// tag-like words of that SUMMARY that are on the line (a URL imported with
+/// it, say) count as summary text, so they neither get dropped from the
+/// SUMMARY on export nor duplicated on import.
+fn fields_against(t: &Task, summary: &str) -> Fields {
     let mut categories: Vec<String> = t
         .projects
         .iter()
@@ -141,7 +151,7 @@ pub fn fields_of_task(t: &Task) -> Fields {
     categories.sort();
     categories.dedup();
     Fields {
-        summary: todo::body_only(&t.raw),
+        summary: summary_text(t, &summary_tags(summary)),
         priority: effective_priority(t).map_or(0, |c| match c {
             'A' => 1,
             'B' => 5,
@@ -190,6 +200,24 @@ fn iso(s: &str) -> Option<NaiveDate> {
 
 fn fmt_iso(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
+}
+
+/// The tag-like words (`+p`, `@c`, `key:value`, URLs) of a SUMMARY.
+fn summary_tags(summary: &str) -> Vec<&str> {
+    summary
+        .split_whitespace()
+        .filter(|w| todo::is_meta_token(w))
+        .collect()
+}
+
+/// `t`'s description words as `todo::body_only` reads them, keeping the
+/// tag-like ones listed in `keep`, in line order.
+fn summary_text(t: &Task, keep: &[&str]) -> String {
+    todo::body_after_priority(&t.clean_raw)
+        .split_whitespace()
+        .filter(|w| !todo::is_meta_token(w) || keep.contains(w))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Normalize a tag name into a category: characters that can't appear in a
@@ -377,10 +405,12 @@ impl Vtodo {
     }
 
     /// The todo.txt line tuxedo stored on its last export of this item.
+    /// A value spanning several lines isn't one todo.txt line, so it's
+    /// ignored (the mapped fields rebuild the line instead).
     pub fn line(&self) -> Option<String> {
         self.get(LINE_PROP)
             .map(|p| ical::unescape_text(&p.value))
-            .filter(|l| !l.trim().is_empty())
+            .filter(|l| !l.trim().is_empty() && !l.contains(['\n', '\r']))
     }
 
     pub fn fields(&self) -> Fields {
@@ -393,19 +423,27 @@ impl Vtodo {
             Some(s) => s == "COMPLETED",
             None => self.get("COMPLETED").is_some(),
         };
-        let mut categories: Vec<String> = self
-            .all("CATEGORIES")
-            .flat_map(|p| ical::split_list(&p.value))
-            .filter_map(|c| remote_category(&ical::unescape_text(c)))
-            .collect();
-        categories.sort();
-        categories.dedup();
         let summary = self
             .get("SUMMARY")
             .map(|p| ical::unescape_text(&p.value))
             .unwrap_or_default();
+        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+        // `+p`/`@c` words of the SUMMARY become tags on the line, so they
+        // count as categories just like CATEGORIES.
+        let mut categories: Vec<String> = self
+            .all("CATEGORIES")
+            .flat_map(|p| ical::split_list(&p.value))
+            .filter_map(|c| remote_category(&ical::unescape_text(c)))
+            .chain(
+                summary_tags(&summary)
+                    .into_iter()
+                    .filter_map(token_category),
+            )
+            .collect();
+        categories.sort();
+        categories.dedup();
         Fields {
-            summary: summary.split_whitespace().collect::<Vec<_>>().join(" "),
+            summary,
             priority: self
                 .get("PRIORITY")
                 .and_then(|p| p.value.trim().parse::<u8>().ok())
@@ -519,16 +557,27 @@ pub fn new_ics(uid: &str, task: &Task, now: DateTime<Utc>) -> String {
 /// `existing` rewritten to match `task`: only properties of fields that
 /// differ are replaced, so alarms, descriptions, time-of-day due dates, and
 /// other clients' extensions survive. A recurrence rule tuxedo can't express
-/// is kept rather than dropped.
+/// is kept rather than dropped, unless the line's `rec:` itself changed since
+/// the last export.
 pub fn update_ics(existing: &Vtodo, task: &Task, now: DateTime<Utc>) -> String {
     let old = existing.fields();
-    let new = fields_of_task(task);
+    let new = fields_against(task, &old.summary);
+    // An inexpressible rule never reaches the line on import, so the line's
+    // `rec:` replaces it only when the user edited `rec:` since the last
+    // export (removing `rec:` can't express the rule either: kept).
+    let keep_rule = matches!(old.rule, Rule::Other(_))
+        && (new.rule == Rule::Absent || {
+            let stored = existing.line();
+            let stored_rec = stored
+                .as_deref()
+                .and_then(|l| todo::parse_line(l).ok())
+                .and_then(|t| t.rec);
+            stored_rec == task.rec
+        });
     let changed: Vec<Field> = Field::ALL
         .into_iter()
         .filter(|f| f.differs(&old, &new))
-        .filter(|f| {
-            !(*f == Field::Rule && new.rule == Rule::Absent && matches!(old.rule, Rule::Other(_)))
-        })
+        .filter(|f| !(*f == Field::Rule && keep_rule))
         .collect();
     let mut replaced: Vec<&str> = changed.iter().flat_map(|f| f.props()).copied().collect();
     replaced.extend(ALWAYS);
@@ -554,10 +603,19 @@ pub fn update_ics(existing: &Vtodo, task: &Task, now: DateTime<Utc>) -> String {
 /// token (`note:`, `id:`, links, ...).
 pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveDate) -> String {
     let base = base.and_then(|b| todo::parse_line(b).ok());
-    let (mut parts, old) = match &base {
-        Some(t) => (Parts::of(t), fields_of_task(t)),
+    let (mut parts, mut old) = match &base {
+        Some(t) => (Parts::of(t), fields_against(t, &remote.summary)),
         None => (Parts::default(), Fields::default()),
     };
+    // Without CREATED (another client's item), the line's date stands: it
+    // was never exported, so its absence is no change. Likewise a missing
+    // COMPLETED keeps the line's completion date.
+    if remote.created.is_none() {
+        old.created = None;
+    }
+    if remote.completed.is_none() {
+        old.completed = None;
+    }
     if let Some(t) = &base
         && old == *remote
         && uid_of(&t.raw) == Some(uid)
@@ -565,12 +623,16 @@ pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveD
         return t.raw.clone();
     }
     if old.summary != remote.summary {
-        let mut tokens: Vec<String> = remote
-            .summary
-            .split_whitespace()
-            .map(String::from)
-            .collect();
-        tokens.extend(parts.tokens.drain(..).filter(|t| todo::is_meta_token(t)));
+        let words: Vec<&str> = remote.summary.split_whitespace().collect();
+        let mut tokens: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        // Keep the line's tags, minus the ones the new summary already holds
+        // (a URL it came with).
+        tokens.extend(
+            parts
+                .tokens
+                .drain(..)
+                .filter(|t| todo::is_meta_token(t) && !words.contains(&t.as_str())),
+        );
         parts.tokens = tokens;
     }
     if old.categories != remote.categories {
@@ -582,10 +644,16 @@ pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveD
         parts
             .tokens
             .retain(|t| token_category(t).is_none_or(|c| !removed.contains(&&c)));
+        // A new summary may already carry the tag.
+        let present: Vec<String> = parts
+            .tokens
+            .iter()
+            .filter_map(|t| token_category(t))
+            .collect();
         for c in remote
             .categories
             .iter()
-            .filter(|c| !old.categories.contains(c))
+            .filter(|c| !old.categories.contains(c) && !present.contains(c))
         {
             parts.tokens.push(match c.strip_prefix('@') {
                 Some(ctx) => format!("@{ctx}"),
@@ -667,6 +735,16 @@ pub fn import_line(base: Option<&str>, remote: &Fields, uid: &str, today: NaiveD
         set_kv(&mut parts.tokens, "pri", None);
     }
     set_kv(&mut parts.tokens, "uid", Some(uid));
+    // A summary starting with `x `, `(A) `, or a date would read back as a
+    // prefix field; a creation date (after a completion date when done)
+    // before it keeps it text.
+    if parts.body_reads_as_prefix() {
+        let date = fmt_iso(today);
+        if parts.done {
+            parts.done_date.get_or_insert_with(|| date.clone());
+        }
+        parts.created.get_or_insert(date);
+    }
     parts.render()
 }
 
@@ -729,6 +807,12 @@ impl Parts {
         }
         s.push_str(&self.tokens.join(" "));
         s.trim_end().to_string()
+    }
+
+    /// Whether rendering would let the first body token be parsed as a
+    /// prefix field (`x`, a priority, or a date).
+    fn body_reads_as_prefix(&self) -> bool {
+        todo::body_after_priority(&self.render()) != self.tokens.join(" ")
     }
 }
 
@@ -1006,7 +1090,8 @@ mod tests {
             rule_of_rrule("FREQ=MONTHLY;BYMONTHDAY=15"),
             Rule::Other(_)
         ));
-        // An inexpressible remote rule is never dropped by a todo-side update.
+        // An inexpressible remote rule is never dropped by a todo-side update
+        // that leaves `rec:` alone.
         let existing = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:a\r\nSUMMARY:Rent\r\n\
                         RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
         let v = Vtodo::parse(existing).unwrap();
@@ -1015,8 +1100,140 @@ mod tests {
     }
 
     #[test]
+    fn remote_rule_edit_survives_a_later_todo_edit() {
+        // Exported as `rec:1m`, then changed on the server to a rule with no
+        // `rec:` form: import leaves the line's `rec:1m`.
+        let line = "Pay rent rec:1m uid:a";
+        let exported = new_ics("a", &task(line), now());
+        assert!(exported.contains("RRULE:FREQ=MONTHLY\r\n"), "{exported}");
+        let remote = exported.replace(
+            "RRULE:FREQ=MONTHLY\r\n",
+            "RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\n",
+        );
+        let v = Vtodo::parse(&remote).unwrap();
+        assert_eq!(import_line(Some(line), &v.fields(), "a", today()), line);
+        // A later todo edit that doesn't touch `rec:` keeps the remote rule.
+        let out = update_ics(&v, &task("(A) Pay rent rec:1m uid:a"), now());
+        assert!(out.contains("RRULE:FREQ=MONTHLY;BYMONTHDAY=1\r\n"), "{out}");
+        assert!(out.contains("PRIORITY:1\r\n"), "{out}");
+        assert_eq!(out.matches("RRULE").count(), 1, "{out}");
+        // Editing `rec:` itself replaces it.
+        let out = update_ics(&v, &task("Pay rent rec:2m uid:a"), now());
+        assert!(!out.contains("BYMONTHDAY"), "{out}");
+        assert_eq!(out.matches("RRULE:FREQ=MONTHLY").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn missing_remote_completed_keeps_the_line_done_date() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:r\r\nSUMMARY:Water plants\r\n\
+                   STATUS:COMPLETED\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let fields = Vtodo::parse(ics).unwrap().fields();
+        let line = import_line(None, &fields, "r", today());
+        assert_eq!(line, "x 2026-05-06 2026-05-06 Water plants uid:r");
+        let later = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        assert_eq!(import_line(Some(&line), &fields, "r", later), line);
+        let mut remote = fields;
+        remote.summary = "Water the plants".into();
+        assert_eq!(
+            import_line(Some(&line), &remote, "r", later),
+            "x 2026-05-06 2026-05-06 Water the plants uid:r"
+        );
+    }
+
+    #[test]
+    fn multi_line_stored_line_is_ignored() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:u\r\nSUMMARY:Hello Injected line\r\n\
+                   X-TUXEDO-LINE:Hello uid:u\\nInjected line\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let v = Vtodo::parse(ics).unwrap();
+        assert_eq!(v.line(), None);
+        let line = import_line(v.line().as_deref(), &v.fields(), "u", today());
+        assert_eq!(line, "2026-05-06 Hello Injected line uid:u");
+    }
+
+    #[test]
     fn with_uid_replaces_duplicates() {
         assert_eq!(with_uid("Task uid:a note uid:b", "c"), "Task uid:c note");
         assert_eq!(uid_of("Task uid:\"q\" uid:z"), Some("z"));
+    }
+
+    #[test]
+    fn summary_url_round_trips_without_duplication_or_loss() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:r\r\n\
+                   SUMMARY:Read https://example.com/a +news\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let line = import_line(None, &Vtodo::parse(ics).unwrap().fields(), "r", today());
+        assert_eq!(line, "2026-05-06 Read https://example.com/a +news uid:r");
+
+        // Two remote edits: the URL and tag stay once.
+        let edited = ics.replace("END:VTODO", "PRIORITY:1\r\nEND:VTODO");
+        let line = import_line(
+            Some(&line),
+            &Vtodo::parse(&edited).unwrap().fields(),
+            "r",
+            today(),
+        );
+        assert_eq!(
+            line,
+            "(A) 2026-05-06 Read https://example.com/a +news uid:r"
+        );
+        let edited = edited.replace("PRIORITY:1", "PRIORITY:5");
+        let v = Vtodo::parse(&edited).unwrap();
+        let line = import_line(Some(&line), &v.fields(), "r", today());
+        assert_eq!(
+            line,
+            "(B) 2026-05-06 Read https://example.com/a +news uid:r"
+        );
+        assert_eq!(import_line(Some(&line), &v.fields(), "r", today()), line);
+
+        // A todo edit leaves SUMMARY and CATEGORIES alone...
+        let out = update_ics(&v, &task(&line.replace("(B)", "(A)")), now());
+        assert!(
+            out.contains("SUMMARY:Read https://example.com/a +news\r\n"),
+            "{out}"
+        );
+        assert!(out.contains("PRIORITY:1\r\n"), "{out}");
+        assert!(!out.contains("CATEGORIES"), "{out}");
+        // ...and a summary edit keeps the URL in it.
+        let out = update_ics(&v, &task(&line.replace("Read", "Read soon")), now());
+        assert!(
+            out.contains("SUMMARY:Read soon https://example.com/a +news\r\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn remote_summary_that_looks_like_a_prefix_stays_text() {
+        for (base, summary) in [
+            ("Buy milk uid:r", "x ray at clinic"),
+            ("Buy milk uid:r", "(A) is a grade"),
+            ("Buy milk uid:r", "2026-01-01 recap"),
+            ("(B) Buy milk uid:r", "2026-01-01 recap"),
+            ("x Buy milk uid:r", "2026-01-01 recap"),
+        ] {
+            let mut remote = fields_of_task(&task(base));
+            remote.summary = summary.into();
+            let line = import_line(Some(base), &remote, "r", today());
+            let back = task(&line);
+            assert_eq!(back.done, task(base).done, "{line}");
+            assert_eq!(back.priority, task(base).priority, "{line}");
+            assert_eq!(todo::body_only(&line), summary, "{line}");
+            assert_eq!(import_line(Some(&line), &remote, "r", today()), line);
+        }
+    }
+
+    #[test]
+    fn missing_remote_created_keeps_the_line_date() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:r\r\nSUMMARY:Water plants\r\n\
+                   END:VTODO\r\nEND:VCALENDAR\r\n";
+        let fields = Vtodo::parse(ics).unwrap().fields();
+        let line = import_line(None, &fields, "r", today());
+        assert_eq!(line, "2026-05-06 Water plants uid:r");
+        let later = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        assert_eq!(import_line(Some(&line), &fields, "r", later), line);
+        let mut remote = fields;
+        remote.priority = 1;
+        assert_eq!(
+            import_line(Some(&line), &remote, "r", later),
+            "(A) 2026-05-06 Water plants uid:r"
+        );
     }
 }
