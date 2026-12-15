@@ -22,6 +22,7 @@ mod count;
 mod draft;
 mod draft_overlay;
 mod flash;
+mod history;
 mod mutations;
 pub mod palette;
 mod picker;
@@ -185,6 +186,17 @@ pub struct App {
     /// User-named saved searches, loaded from config at startup and
     /// upserted via `fs`. Recalled with the `ff` picker.
     pub saved_filters: Vec<SavedFilter>,
+    // Fork: filter-input history (`/` search, picker `/`-filter, command
+    // palette query), recalled with Up/Down and listed in the sidebar's
+    // HISTORY section. Newest first.
+    /// Filter-input history; see [`Self::record_filter_history`].
+    pub(crate) filter_history: crate::core::FilterHistory,
+    /// Up/Down cursor into `filter_history`; only one filter input is open at
+    /// a time, so one cursor serves every surface.
+    pub(crate) history_cursor: crate::core::HistoryCursor,
+    /// Where `filter_history` persists. `None` keeps it session-only, which is
+    /// what tests and headless callers get.
+    pub filter_history_path: Option<PathBuf>,
     /// The search string that was active when the `ff` picker opened, so
     /// cancelling (`Esc`) restores it instead of leaving the previewed
     /// filter applied. `None` outside `Mode::PickSavedFilter`.
@@ -363,6 +375,10 @@ impl App {
             latest_version: None,
             update_check: None,
             saved_filters,
+            // Fork: filter-input history starts empty; startup attaches the file.
+            filter_history: crate::core::FilterHistory::default(),
+            history_cursor: crate::core::HistoryCursor::default(),
+            filter_history_path: None,
             saved_pick_restore: None,
             saved_pick_idx: 0,
             pick_pinned: Vec::new(),
@@ -926,6 +942,11 @@ impl App {
     /// can be active at once.
     pub fn toggle_filter_target(&mut self, target: FilterTarget) {
         let (selected, name) = match target {
+            // Fork: a sidebar HISTORY row replaces the search instead of toggling.
+            FilterTarget::History(text) => {
+                self.apply_history_entry(text);
+                return;
+            }
             FilterTarget::Project(name) => (&mut self.filter.projects, name),
             FilterTarget::Context(name) => (&mut self.filter.contexts, name),
             FilterTarget::Status(name) => (&mut self.filter.statuses, name),

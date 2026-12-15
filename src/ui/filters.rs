@@ -211,6 +211,51 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     lines.push(no_match_row(theme));
                 }
             }
+            FilterSection::History => {
+                // Fork: past filter-input entries: its own section so they never mix
+                // with the task-derived rows above. Hidden while empty.
+                let entries: Vec<String> =
+                    app.filter_history().entries().map(str::to_string).collect();
+                if entries.is_empty() {
+                    continue;
+                }
+                lines.push(line_pad(theme, vec![Span::raw(" ")]));
+                lines.push(heading(theme, " HISTORY", theme.filters_history_heading()));
+                let today = app.today();
+                let default_filter = Filter::default();
+                let active_search = app.filter().search.clone();
+                let mut shown = 0;
+                for entry in entries {
+                    // While a picker narrows the sidebar with `/`, history
+                    // rows follow the same substring match as the tag rows.
+                    if app.pick_filtering() && !pick_filter_matches(&entry, app.pick_filter()) {
+                        continue;
+                    }
+                    shown += 1;
+                    let needle = filter::resolve_needle(&entry, today, app.prefs.search_mode);
+                    let count = app
+                        .view_tasks()
+                        .iter()
+                        .filter(|t| {
+                            (archive || !t.done)
+                                && filter::passes_user_filter(t, &default_filter, Some(&needle))
+                        })
+                        .count();
+                    let active = active_search == entry;
+                    row_index.push((lines.len(), FilterTarget::History(entry.clone())));
+                    lines.push(filter_row(
+                        theme,
+                        "",
+                        &entry,
+                        count,
+                        active,
+                        theme.filters_history().color,
+                    ));
+                }
+                if shown == 0 {
+                    lines.push(no_match_row(theme));
+                }
+            }
         }
     }
 
@@ -256,14 +301,14 @@ fn no_match_row(theme: &Theme) -> Line<'static> {
     )
 }
 
-fn filter_row<'a>(
+fn filter_row(
     theme: &Theme,
     sigil: &str,
-    name: &'a str,
+    name: &str,
     count: usize,
     active: bool,
     sigil_color: ratatui::style::Color,
-) -> Line<'a> {
+) -> Line<'static> {
     let bg = if active { theme.selected } else { theme.panel };
     let prefix = if active { "▸ " } else { "  " };
     let mut padded = format!("{}{}", sigil, name);
@@ -378,6 +423,51 @@ mod tests {
             "other sections stay unfiltered"
         );
         assert_eq!(app.filters_scroll(), 0, "content fits: no scroll");
+    }
+
+    #[test]
+    fn history_section_lists_filter_entries_separately() {
+        use crate::app::test_support::build_app;
+        let mut app = build_app("alpha +work\nbeta +home\n");
+        let lines = sidebar_lines(&app, 40);
+        assert!(
+            !lines.iter().any(|l| l.contains("HISTORY")),
+            "no HISTORY section while the history is empty: {lines:?}"
+        );
+
+        app.record_filter_history("+work");
+        app.record_filter_history("@phone");
+        let lines = sidebar_lines(&app, 40);
+        let heading = lines
+            .iter()
+            .position(|l| l.contains("HISTORY"))
+            .expect("HISTORY heading renders once an entry exists");
+        let row = lines
+            .iter()
+            .skip(heading)
+            .position(|l| l.contains("@phone"))
+            .map(|i| i + heading)
+            .expect("history entry renders under HISTORY");
+        // The entry is its own row, clickable and mapped to History, and it
+        // sits below the task-derived PROJECTS/CONTEXTS rows.
+        assert_eq!(
+            app.filter_target_at(3, row as u16),
+            Some(FilterTarget::History("@phone".into()))
+        );
+        assert!(
+            lines[..heading].iter().any(|l| l.contains("+work")),
+            "project rows stay above the separate HISTORY section: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn history_row_click_applies_the_search() {
+        use crate::app::test_support::build_app;
+        let mut app = build_app("alpha +work\nbeta +home\n");
+        app.record_filter_history("+home");
+        app.toggle_filter_target(FilterTarget::History("+home".into()));
+        assert_eq!(app.filter().search, "+home");
+        assert_eq!(app.visible_indices().len(), 1);
     }
 
     #[test]

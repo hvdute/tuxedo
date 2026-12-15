@@ -54,6 +54,13 @@ new upstream systems, with behaviour changes called out under Changed.
 
 ### Added (fork, carried over)
 
+- **Filter-entry history**: `/`, the picker `/`-filter box, and the command
+  palette query remember what you committed (50 entries, newest first, saved
+  to `$XDG_STATE_HOME/tuxedo/filter_history`). `↑`/`↓` cycle those entries
+  inside the input — narrowed by the text already typed, and back to your own
+  draft at the end. The filters sidebar gets its own **HISTORY** section
+  (`filter_sections` name `history`), kept apart from the project/context/
+  status/saved rows, with live match counts and click-to-apply.
 - **`E` edits the current task in place**: opens `todo.txt` at the task's
   line in `$VISUAL`/`$EDITOR` (line jump for vim-family editors; editor
   strings like `code --wait` are split). Upstream's one-line temp-file

@@ -302,6 +302,11 @@ elements! {
     filters_saved_heading = "filters.saved_heading" => |t| t.accent;
     /// Saved filter names.
     filters_saved = "filters.saved" => |t| t.accent;
+    // Fork: HISTORY section in the filters panel.
+    /// HISTORY heading in the filters panel.
+    filters_history_heading = "filters.history_heading" => |t| t.dim;
+    /// Filter-history entries.
+    filters_history = "filters.history" => |t| t.dim;
     /// `▸` marker on the active filter row.
     filters_marker = "filters.marker" => |t| t.accent;
 

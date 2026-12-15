@@ -10,6 +10,7 @@ use crate::todo::{self, Task};
 
 mod archive;
 mod external;
+pub mod filter_history;
 mod history;
 mod mutations;
 
@@ -20,6 +21,7 @@ pub mod outcome;
 pub(crate) mod test_support;
 
 pub use archive::Archive;
+pub use filter_history::{FilterHistory, HistoryCursor};
 pub use history::History;
 
 /// Context tuxedo writes when the user marks a task failed (`X`). Failure is

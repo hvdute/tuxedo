@@ -125,6 +125,10 @@ fn main() -> Result<()> {
     let mut app_state = App::new_with_done(path.clone(), done, body, today, cfg);
     app_state.config_path = Config::path();
     app_state.keybinds = KeyBindings::load();
+    // Fork: attach the persisted filter-input history before the first frame.
+    if let Some(history_path) = tuxedo::core::filter_history::history_path() {
+        app_state.attach_filter_history(history_path);
+    }
     app_state.mode = start_mode;
     // Start the config hot-reload watcher.
     let config_rx = app_state
@@ -1135,14 +1139,21 @@ fn handle_search(app: &mut App, key: KeyEvent) {
             app.mode = Mode::Normal;
             app.draft_clear();
             app.clear_search();
+            app.reset_history_cursor();
         }
         KeyCode::Enter => {
+            app.commit_search_history();
             app.mode = Mode::Normal;
             app.cursor = 0;
         }
+        // Fork: Up/Down walk the filter history (narrowed by any typed
+        // prefix); anything else edits the search line.
+        KeyCode::Up if app.recall_search_history(true) => {}
+        KeyCode::Down if app.recall_search_history(false) => {}
         _ => {
             if apply_to_draft(app, key) == DraftEffect::TextChanged {
                 app.set_search(app.draft.text().to_string());
+                app.reset_history_cursor();
             }
         }
     }
@@ -1252,6 +1263,15 @@ fn handle_pick(app: &mut App, key: KeyEvent) {
                 app.pick_filter_push(ch);
             }
             KeyCode::Backspace => app.pick_filter_pop(),
+            // Fork: a non-empty filter text turns the arrows into history
+            // recall (narrowed by what was typed); with an empty box they keep
+            // stepping the picker's values, and Ctrl-n/Ctrl-p always step.
+            KeyCode::Down if !app.pick_filter().is_empty() => {
+                app.recall_pick_filter_history(false);
+            }
+            KeyCode::Up if !app.pick_filter().is_empty() => {
+                app.recall_pick_filter_history(true);
+            }
             KeyCode::Down => app.pick_step(true),
             KeyCode::Up => app.pick_step(false),
             KeyCode::Enter => app.pick_accept(),
@@ -1299,10 +1319,12 @@ fn handle_command_palette(app: &mut App, key: KeyEvent) {
         KeyCode::Esc => {
             app.mode = app.command_palette.take_prior();
             app.draft_clear();
+            app.reset_history_cursor();
             return;
         }
         KeyCode::Enter => {
             let chosen = app.command_palette.current_action();
+            app.commit_palette_history();
             // Restore the prior mode (Normal or Visual) *before* dispatching
             // so visual-aware actions (ToggleComplete, Delete, ToggleSelected)
             // see the selection. The dispatched action may then set its own
@@ -1312,6 +1334,16 @@ fn handle_command_palette(app: &mut App, key: KeyEvent) {
             if let Some(action) = chosen {
                 apply_action(app, action);
             }
+            return;
+        }
+        // Fork: a typed query makes Up/Down recall filter history (Ctrl-n/p
+        // still steps the list); an empty query keeps them as row navigation.
+        KeyCode::Down if !app.draft.text().is_empty() => {
+            app.recall_palette_history(false);
+            return;
+        }
+        KeyCode::Up if !app.draft.text().is_empty() => {
+            app.recall_palette_history(true);
             return;
         }
         KeyCode::Down => {
@@ -1335,6 +1367,7 @@ fn handle_command_palette(app: &mut App, key: KeyEvent) {
     if apply_to_draft(app, key) == DraftEffect::TextChanged {
         // `refresh` resets the cursor when the needle actually changes; a
         // same-needle call (e.g. typed-and-deleted character) is a no-op.
+        app.reset_history_cursor();
         app.command_palette.refresh(app.draft.text());
     }
 }
@@ -1656,6 +1689,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.mode = Mode::Search;
             app.draft_clear();
             app.clear_search();
+            app.reset_history_cursor(); // Fork: start a fresh history session.
         }
         Action::OpenHelp => {
             app.set_help_scroll(0);
@@ -1673,6 +1707,7 @@ fn apply_action(app: &mut App, action: Action) {
             app.command_palette.open(prior);
             app.mode = Mode::CommandPalette;
             app.draft_clear();
+            app.reset_history_cursor();
         }
         Action::Undo => app.undo(),
         Action::Redo => app.redo(),
@@ -4359,6 +4394,125 @@ mod tests {
         handle_pick(&mut app, kev(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.mode, Mode::Normal);
         assert_eq!(app.filter().contexts, ["phone"]);
+    }
+
+    fn begin_search_test(app: &mut App) {
+        app.mode = Mode::Search;
+        app.draft_clear();
+        app.clear_search();
+        app.reset_history_cursor();
+    }
+
+    #[test]
+    fn search_up_down_cycles_filter_history_and_restores_draft() {
+        let mut app = build_app_with_raw("a +work\nb +home\n");
+        app.recompute_visible();
+        // Commit two searches.
+        for needle in ["+work", "+home"] {
+            begin_search_test(&mut app);
+            for ch in needle.chars() {
+                handle_search(&mut app, key(ch));
+            }
+            handle_search(&mut app, kev(KeyCode::Enter, KeyModifiers::NONE));
+        }
+        assert_eq!(
+            app.filter_history().entries().collect::<Vec<_>>(),
+            ["+home", "+work"]
+        );
+
+        // A fresh search line: Up walks older entries, Down walks back and
+        // finally restores the empty draft that was there before.
+        begin_search_test(&mut app);
+        handle_search(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.filter().search, "+home");
+        assert_eq!(app.draft.text(), "+home");
+        handle_search(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.filter().search, "+work");
+        assert_eq!(app.draft.text(), "+work");
+        handle_search(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.filter().search, "+home");
+        handle_search(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.filter().search, "");
+        assert_eq!(app.draft.text(), "");
+    }
+
+    #[test]
+    fn search_recall_narrows_to_a_typed_prefix() {
+        let mut app = build_app_with_raw("a +work\nb +home\n");
+        app.recompute_visible();
+        for needle in ["+work", "+home"] {
+            begin_search_test(&mut app);
+            for ch in needle.chars() {
+                handle_search(&mut app, key(ch));
+            }
+            handle_search(&mut app, kev(KeyCode::Enter, KeyModifiers::NONE));
+        }
+        begin_search_test(&mut app);
+        for ch in "+wo".chars() {
+            handle_search(&mut app, key(ch));
+        }
+        handle_search(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.filter().search, "+work", "prefix +wo must skip +home");
+        handle_search(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.filter().search, "+wo", "back to the typed draft");
+    }
+
+    #[test]
+    fn picker_filter_arrows_cycle_history_only_when_text_is_typed() {
+        let mut app = build_app_with_raw("a +work @phone\nb +home @office\n");
+        app.recompute_visible();
+        // Commit one sidebar-filter entry.
+        app.enter_pick_context();
+        handle_pick(&mut app, key('/'));
+        for ch in "pho".chars() {
+            handle_pick(&mut app, key(ch));
+        }
+        handle_pick(&mut app, kev(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.filter_history().entries().collect::<Vec<_>>(), ["pho"]);
+
+        // Empty filter box: arrows still step the picker's values.
+        app.enter_pick_context();
+        handle_pick(&mut app, key('/'));
+        let before = app.pick_current().map(str::to_string);
+        handle_pick(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_ne!(app.pick_current().map(str::to_string), before);
+        assert_eq!(app.pick_filter(), "", "arrows must not touch the empty box");
+
+        // Typed filter box: Up recalls the matching history entry, Down
+        // restores what was typed.
+        for ch in "ph".chars() {
+            handle_pick(&mut app, key(ch));
+        }
+        assert_eq!(app.pick_filter(), "ph");
+        handle_pick(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.pick_filter(), "pho");
+        handle_pick(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.pick_filter(), "ph");
+    }
+
+    #[test]
+    fn command_palette_arrows_cycle_history_when_a_query_is_typed() {
+        let mut app = build_app_with_raw("a +work\n");
+        app.recompute_visible();
+        let open_palette = |app: &mut App| {
+            app.command_palette.open(Mode::Normal);
+            app.mode = Mode::CommandPalette;
+            app.draft_clear();
+            app.reset_history_cursor();
+        };
+        open_palette(&mut app);
+        for ch in "zzzz".chars() {
+            handle_command_palette(&mut app, key(ch));
+        }
+        handle_command_palette(&mut app, kev(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.filter_history().entries().collect::<Vec<_>>(), ["zzzz"]);
+
+        open_palette(&mut app);
+        handle_command_palette(&mut app, key('z'));
+        handle_command_palette(&mut app, kev(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.draft.text(), "zzzz");
+        handle_command_palette(&mut app, kev(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.draft.text(), "z");
     }
 
     #[test]

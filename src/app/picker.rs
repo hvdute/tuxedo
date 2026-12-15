@@ -90,6 +90,7 @@ impl App {
         self.pick_current = Some(current);
         self.pick_filter.clear();
         self.pick_filtering = false;
+        self.reset_history_cursor(); // Fork: fresh history browsing session.
         self.mode = mode;
         self.sync_pick_filter(dim);
     }
@@ -277,6 +278,7 @@ impl App {
         self.saved_pick_restore = Some(self.filter.search.clone());
         self.pick_filter.clear();
         self.pick_filtering = false;
+        self.reset_history_cursor();
         // Highlight the saved filter matching the active search, else the
         // first; track the index so duplicate queries stay distinguishable.
         self.saved_pick_idx = self
@@ -298,10 +300,14 @@ impl App {
         if self.mode == Mode::PickSavedFilter {
             self.saved_pick_restore = None;
         }
+        // Fork: remember the filter text that was committed.
+        let typed = self.pick_filter.clone();
+        self.record_filter_history(&typed);
         self.pick_pinned.clear();
         self.pick_current = None;
         self.pick_filter.clear();
         self.pick_filtering = false;
+        self.reset_history_cursor();
         self.mode = Mode::Normal;
     }
 
@@ -310,6 +316,10 @@ impl App {
     /// the user set independently). The saved-filter picker restores the
     /// search that was active before it opened.
     pub fn pick_cancel(&mut self) {
+        let typed = self.pick_filter.clone();
+        if !typed.is_empty() {
+            self.record_filter_history(&typed);
+        }
         match self.mode {
             Mode::PickProject => self.filter.projects.clear(),
             Mode::PickContext => self.filter.contexts.clear(),
@@ -324,6 +334,7 @@ impl App {
         self.pick_current = None;
         self.pick_filter.clear();
         self.pick_filtering = false;
+        self.reset_history_cursor();
         self.cursor = 0;
         self.mode = Mode::Normal;
         self.recompute_visible();
@@ -427,6 +438,7 @@ impl App {
         );
         if active {
             self.pick_filtering = true;
+            self.reset_history_cursor();
             self.refresh_pick_after_filter();
         }
     }
@@ -438,6 +450,7 @@ impl App {
             return;
         }
         self.pick_filter.push(ch);
+        self.reset_history_cursor();
         self.refresh_pick_after_filter();
     }
 
@@ -447,6 +460,7 @@ impl App {
             return;
         }
         self.pick_filter.pop();
+        self.reset_history_cursor();
         self.refresh_pick_after_filter();
     }
 
@@ -456,14 +470,18 @@ impl App {
         if !self.pick_filtering {
             return;
         }
+        // Fork: Esc-cleared filter text still counts as a past entry.
+        let typed = self.pick_filter.clone();
+        self.record_filter_history(&typed);
         self.pick_filter.clear();
         self.pick_filtering = false;
+        self.reset_history_cursor();
         self.refresh_pick_after_filter();
     }
 
     /// Re-seed the preview from the filtered candidate list after the filter
     /// text changed, then re-sync the task filter and flash.
-    fn refresh_pick_after_filter(&mut self) {
+    pub(super) fn refresh_pick_after_filter(&mut self) {
         if let Some(dim) = PickDim::of(self.mode) {
             let candidates = self.pick_candidates(dim);
             let keep = self

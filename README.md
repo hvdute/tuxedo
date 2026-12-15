@@ -143,6 +143,7 @@ element you leave out keeps falling back to the base field shown.
 | `dialog.prompt` | `›` prompt in the task editor | `accent` |
 | `filters.projects_heading` / `filters.contexts_heading` | filter panel headings | `project` / `context` |
 | `filters.saved_heading` / `filters.saved` | SAVED heading / saved filter names | `accent` |
+| `filters.history_heading` / `filters.history` | HISTORY heading / history entry names | `dim` |
 | `filters.marker` | `▸` on the active filter | `accent` |
 | `header.logo` / `header.logo_knot` | header `▶◀` / `▮` | `accent` / `pri_a` |
 | `header.sort` | `sort:` label | `accent` |
@@ -684,7 +685,7 @@ date, `Enter` writes it and `Esc` cancels.
 
 | Key | Action |
 | --- | --- |
-| `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden |
+| `/` | search (a `due:` term filters by date range; see [todo.txt format](#todotxt-format)); the search line shows while typing even with the status bar hidden; `↑`/`↓` recall past filter entries (narrowed by what you typed) |
 | `fp` | filter by project (`j` / `k` cycles, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
 | `fc` | filter by context (`j` / `k` cycles, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
 | `fm` | filter by status (`j` / `k` cycles in board order, `space` keeps the current one and adds more, `Enter` keeps, `Esc` clears) |
@@ -1383,13 +1384,21 @@ default.
 project list pushes the others off screen:
 
 ```toml
-filter_sections = saved, projects, contexts, statuses
+filter_sections = saved, projects, contexts, statuses, history
 ```
 
-Sections are `saved`, `projects`, `contexts`, and `statuses`. Unknown or
-repeated names are ignored and any section you leave out is appended in the
-default order (`projects, contexts, statuses, saved`). Both settings are config-only and hot-reload
-like every other field.
+Sections are `saved`, `projects`, `contexts`, `statuses`, and `history`.
+Unknown or repeated names are ignored and any section you leave out is
+appended in the default order
+(`projects, contexts, statuses, saved, history`). Both settings are
+config-only and hot-reload like every other field.
+
+The HISTORY section is separate from the task-derived rows: it lists past
+filter-input entries newest first (the `/`-search needle, picker `/`-filter
+text, and command-palette query), with live match counts. Click a row to apply
+it as the search. It stays hidden while the history is empty, and the history
+itself is kept in `$XDG_STATE_HOME/tuxedo/filter_history` (50 entries, newest
+first).
 
 When the lists are longer than the terminal, the sidebar scrolls instead of
 cutting off: stepping through `fp`/`fc`/`fm`/`ff` with `j`/`k` keeps the
@@ -1397,10 +1406,11 @@ previewed row on screen, the mouse wheel over the sidebar scrolls it without
 moving the task cursor, and sidebar clicks resolve through the scroll offset.
 Inside any of those pickers, press `/` and type to filter the sidebar list
 in place — only names containing the text (case-insensitive) stay visible and
-steppable, in the usual order (`filter_order` is unchanged). `↑`/`↓` or
-`Ctrl-n`/`Ctrl-p` step the matches, `Backspace` deletes, `Esc` clears the
-filter text (a second `Esc` cancels the picker), and `Enter` keeps the
-previewed filter.
+steppable, in the usual order (`filter_order` is unchanged). `Ctrl-n`/`Ctrl-p`
+step the matches; once text is typed, `↑`/`↓` cycle past filter entries from
+the history (narrowed by that text) and return to what you typed at the end.
+`Backspace` deletes, `Esc` clears the filter text (a second `Esc` cancels the
+picker), and `Enter` keeps the previewed filter.
 
 ### Priority presets
 

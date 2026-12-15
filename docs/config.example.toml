@@ -76,8 +76,8 @@ search_mode = "fuzzy"
 filter_order = "count"
 
 # Order of the sidebar sections: "projects", "contexts", "statuses",
-# "saved". Sections left out are appended in this default order.
-filter_sections = ["projects", "contexts", "statuses", "saved"]
+# "saved", "history". Sections left out are appended in this default order.
+filter_sections = ["projects", "contexts", "statuses", "saved", "history"]
 
 # --- Layout ----------------------------------------------------------------
 

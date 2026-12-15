@@ -977,6 +977,7 @@ mod tests {
                 FilterSection::Statuses,
                 FilterSection::Contexts,
                 FilterSection::Projects,
+                FilterSection::History,
             ],
             date_format: Some("%a %b %e".into()),
             color_mode: Some(ColorMode::Ansi256),
@@ -1074,20 +1075,34 @@ mod tests {
 
     #[test]
     fn filter_sections_normalize_order() {
-        use FilterSection::{Contexts, Projects, Saved, Statuses};
+        use FilterSection::{Contexts, History, Projects, Saved, Statuses};
         let sections = |v: &str| parse(&format!("filter_sections = {v}")).filter_sections;
         assert_eq!(
-            sections("saved, projects, statuses, contexts"),
-            [Saved, Projects, Statuses, Contexts]
+            sections("saved, projects, statuses, contexts, history"),
+            [Saved, Projects, Statuses, Contexts, History]
         );
         // Missing sections are appended in default order.
-        assert_eq!(sections("saved"), [Saved, Projects, Contexts, Statuses]);
-        assert_eq!(sections("contexts"), [Contexts, Projects, Statuses, Saved]);
-        assert_eq!(sections("statuses"), [Statuses, Projects, Contexts, Saved]);
+        assert_eq!(
+            sections("saved"),
+            [Saved, Projects, Contexts, Statuses, History]
+        );
+        assert_eq!(
+            sections("contexts"),
+            [Contexts, Projects, Statuses, Saved, History]
+        );
+        assert_eq!(
+            sections("statuses"),
+            [Statuses, Projects, Contexts, Saved, History]
+        );
+        // HISTORY parses like any other section and can lead the sidebar.
+        assert_eq!(
+            sections("history"),
+            [History, Projects, Contexts, Statuses, Saved]
+        );
         // Unknown and duplicate names are ignored; whitespace is forgiven.
         assert_eq!(
             sections(" contexts ,bogus, contexts,,saved"),
-            [Contexts, Saved, Projects, Statuses]
+            [Contexts, Saved, Projects, Statuses, History]
         );
         // Nothing usable means unset.
         assert!(sections("bogus, ").is_empty());
@@ -1577,7 +1592,8 @@ weekly = "report" # trailing comment
                 FilterSection::Saved,
                 FilterSection::Projects,
                 FilterSection::Contexts,
-                FilterSection::Statuses
+                FilterSection::Statuses,
+                FilterSection::History
             ]
         );
         assert_eq!(c.status_markers, Some(StatusMarkers::Bg));
@@ -1675,7 +1691,8 @@ weekly = "report" # trailing comment
                 FilterSection::Saved,
                 FilterSection::Contexts,
                 FilterSection::Projects,
-                FilterSection::Statuses
+                FilterSection::Statuses,
+                FilterSection::History
             ]
         );
         assert_eq!(
@@ -1732,7 +1749,9 @@ track_updated = yes
                 FilterSection::Contexts,
                 FilterSection::Saved,
                 FilterSection::Projects,
-                FilterSection::Statuses
+                FilterSection::Statuses,
+                // Fork: HISTORY is part of the default section order.
+                FilterSection::History
             ]
         );
         assert_eq!(loaded.status_markers, Some(StatusMarkers::Fg));
@@ -1756,7 +1775,7 @@ track_updated = yes
         assert!(body.contains("search_mode = \"substring\"\n"), "{body}");
         assert!(body.contains("filter_order = \"alpha\"\n"), "{body}");
         assert!(
-            body.contains("filter_sections = \"contexts, saved, projects, statuses\"\n"),
+            body.contains("filter_sections = \"contexts, saved, projects, statuses, history\"\n"),
             "{body}"
         );
         assert!(body.contains("status_markers = \"fg\"\n"), "{body}");

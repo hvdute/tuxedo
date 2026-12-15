@@ -142,17 +142,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Mode::PromptProject => "type +project name · Enter toggle · Esc cancel",
         Mode::PromptContext => "type @context name · Enter toggle · Esc cancel",
         Mode::PromptFailReason => "optional reason · Enter fail · Esc cancel",
+        // Fork: ↑↓ recalls filter-input history (search, picker values, palette).
+        Mode::Search => "type to search · ↑↓ history · Enter keep · Esc clear",
         Mode::PickProject if app.pick_filtering() => {
-            "type to filter projects · ↑↓/Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
+            "type to filter projects · ↑↓ history · Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
         }
         Mode::PickContext if app.pick_filtering() => {
-            "type to filter contexts · ↑↓/Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
+            "type to filter contexts · ↑↓ history · Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
         }
         Mode::PickStatus if app.pick_filtering() => {
-            "type to filter statuses · ↑↓/Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
+            "type to filter statuses · ↑↓ history · Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
         }
         Mode::PickSavedFilter if app.pick_filtering() => {
-            "type to filter saved · ↑↓/Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
+            "type to filter saved · ↑↓ history · Ctrl-n/p step · Backspace del · Enter keep · Esc clear filter"
         }
         Mode::PickProject => {
             "j/k or ↑↓ cycle projects · / filter sidebar · space add more · r rename · Enter keep · Esc clear"
